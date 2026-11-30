@@ -6,7 +6,7 @@ Two parts:
 
 - **The server** (`server.py`, a container) matches list items to AH products with AH's product search
   and an LLM, adds them to your AH basket through the API behind the AH app, and posts what it added to
-  Slack.
+  Slack. Every weekend it also posts a meal plan for the coming week.
 - **The bridge** (`auto_heijn.py`, a Homebrew service on a Mac) sends the open reminders to the server
   every few minutes and ticks the ones the server put in the basket. Reminders only exist on Apple
   devices, so this part has to run on a Mac.
@@ -35,6 +35,7 @@ docker run -p 8080:8080 -e BRIDGE_TOKEN=... -e DATABASE_URL=... ghcr.io/calebsar
 | `PUBLIC_URL` | The server's address, used in Slack messages. |
 | `LLM_URL`, `LLM_MODEL`, `LLM_API_KEY` | An OpenAI-compatible chat endpoint (`/v1/chat/completions`). |
 | `SLACK_BOT_TOKEN`, `SLACK_CHANNEL` | Where it posts. The bot needs `chat:write`, `reactions:write` and `channels:history` (`groups:history` for a private channel), and must be in the channel. |
+| `SLACK_APP_TOKEN` | An app-level token (`xapp-...`) with `connections:write`, for the meal plan buttons. Turn on Socket Mode and Interactivity in the Slack app's settings. Socket Mode means Slack never has to reach the server. |
 | `PORT` | Default `8080`. |
 
 Run it where AH sees a home internet connection. AH's bot protection is stricter with datacenter
@@ -89,6 +90,8 @@ under your message, can take a few minutes. Other messages are left alone.
 | `prefer Hellmann's for mayonnaise` | Add a preference. Preferences beat price and health. |
 | `preferences` | List the preferences, numbered. |
 | `unprefer 1` | Remove preference 1. |
+| `household two adults losing weight, a toddler` | Who the meal plans are for: the people, their goals, how much they want to cook. `household` shows it. |
+| `plan` | Make a meal plan now. `plan more fish` adds a note for this one. |
 
 ## How it picks
 
@@ -113,6 +116,21 @@ adds one to the AH basket and marks it ✅. The same checks apply as for the lis
 an order is open or a delivery is booked, or while `AH_WRITE` is off. Deals that run longer than two
 more weeks, such as standing volume discounts, are left out.
 
+## Meal plans
+
+On Saturday from 09:00 (server time), Slack gets a meal plan for the coming week: breakfast, lunch,
+dinner and snacks for each day, built around next week's AH bonus deals, which AH shows from Friday.
+
+- The post lists the products the plan needs, each with a ticked box, the number of packs and the price.
+  Untick what you already have and press **Add to AH basket**. The meals are in a thread under the post.
+- Each ingredient is matched like a list item (see How it picks), so preferences and `map` apply. Pantry
+  staples such as oil and spices are left out and named, and so are ingredients it isn't sure of.
+- The products go into the basket with the same checks as the list: nothing while an order is open or a
+  delivery is booked, and nothing while `AH_WRITE` is off.
+- The plan follows what `household` says about the people, their goals and how much they want to cook.
+- **Make a new plan** replaces it, and so does `plan`. Before Friday, `plan` plans the current week.
+  Prices are today's, so the total is an estimate.
+
 ## Run by hand
 
 ```sh
@@ -130,9 +148,7 @@ python3 -m unittest                           # tests, from a checkout
 
 The goal is a shopping assistant that keeps you on budget and on your health goals. Planned:
 
-- Meal plans for the week (breakfast, lunch, dinner and snacks), made for a budget and a goal such as
-  losing weight or building muscle. The ingredients go on the list.
-- Meals built around the week's bonus deals, to spend less.
+- A weekly budget the meal plan has to fit.
 - Snack swaps: flag snacks that cost a lot or score badly on health, and suggest a cheaper or healthier
   one.
 - Approve in Slack: you approve or drop a few items before anything is ordered.

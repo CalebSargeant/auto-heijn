@@ -6,6 +6,7 @@ product search and an LLM. Matched items go into the AH basket through the app A
 server posts what it added to Slack, and it answers with the reminder ids to tick.
 """
 import base64
+import datetime
 import hmac
 import html
 import json
@@ -63,6 +64,28 @@ Pick the product the household most likely means, using these rules in order:
 Answer with JSON only: {"pick": <candidate number or null>, "sure": <true or false>, "search": "<Dutch search words>", "why": "<a few words>"}
 pick is null when no candidate is the thing on the list; then give search words that would find it.
 sure is false when the entry is ambiguous or no candidate clearly fits."""
+PLAN = """You plan a week of meals for a household that shops at Albert Heijn in the Netherlands.
+You get the household (who eats, their goals, how much they want to cook), its standing preferences,
+a note for this week, and AH's bonus deals for that week.
+Plan breakfast, lunch, dinner and snacks for each day from Monday to Sunday.
+- Meet each person's goal. Weight loss means a moderate calorie deficit with plenty of protein. Children
+  are never on a deficit and a breastfeeding mother at most on a mild one. Young children eat the family
+  meals with less salt and nothing they could choke on.
+- Spend as little as you can: build the meals around the bonus deals, use each ingredient in several
+  meals so little is thrown away, and prefer AH's own brand for basics.
+- Cook as much as the household says it wants to, and keep it simple when it says nothing.
+- Keep each meal to one short line in English.
+- The shopping list covers everything the week needs except pantry staples the household likely has
+  (oil, salt, pepper, dried herbs and spices), which go under pantry. Write each item as Dutch search words
+  that find it at AH, such as "kipfilet" or "magere kwark", with the amount the whole week needs.
+Answer with JSON only:
+{"days": [{"day": "Monday", "breakfast": "...", "lunch": "...", "dinner": "...", "snacks": "..."}],
+ "shopping": [{"item": "<Dutch search words>", "amount": "<for the week, e.g. 1.5 kg or 12 pieces>"}],
+ "pantry": ["<staple to check>"]}"""
+PACKS = """You get a week's shopping list. Each numbered line has the amount the week needs and the Albert Heijn
+product picked for it, with its pack size. Say how many packs to buy: enough for the amount, rounding up,
+and no more. Answer with JSON only: {"packs": [<whole number for line 1>, <for line 2>, ...]}"""
+MEALS = ("breakfast", "lunch", "dinner", "snacks")
 STALE = 7 * 86400  # prices and bonuses change weekly, so a pick older than this is made again
 TICKS = {"shopping_trolley", "white_check_mark", "heavy_check_mark", "+1"}
 NUTRIENTS = {"ENER-": "energy", "PRO-": "protein", "FAT": "fat", "CHOAVL": "carbs", "SUGAR-": "sugar"}
@@ -438,13 +461,237 @@ def accepted_specials(con):
     return [row for row in rows if row[1] in ticked]
 
 
+def plan_week(today=None):
+    """The Monday a new meal plan is for: next week's from Friday on, when AH shows next week's bonus."""
+    today = today or datetime.date.today()
+    days = 7 - today.weekday() if today.weekday() >= 4 else -today.weekday()
+    return (today + datetime.timedelta(days=days)).isoformat()
+
+
+def plan_due(con, now=None):
+    """A meal plan goes out once a weekend, from Saturday 09:00."""
+    now = now or datetime.datetime.now()
+    return now.weekday() >= 5 and now.hour >= 9 and get(con, "plan:tried") != plan_week(now.date())
+
+
+def deals(monday):
+    """AH's bonus deals for the week of monday, one line each, from the bonus pages the AH app shows."""
+    periods = ah("/mobile-services/bonuspage/v3/metadata", token=anon_token())["periods"]
+    period = next((p for p in periods if p["bonusStartDate"] <= monday <= p["bonusEndDate"]), periods[-1])
+    sections = {u["url"]: u["description"] for tab in period["tabs"] for u in tab["urlMetadataList"]
+                if u.get("bonusType") in ("NATIONAL", "AHONLINE")}  # not the Gall & Gall or Etos deals
+    out = []
+    for url, category in sections.items():
+        try:
+            entries = ah("/mobile-services/" + url, token=anon_token()).get("bonusGroupOrProducts") or []
+        except (OSError, ValueError) as e:
+            log(f"no bonus deals for {category}: {e}")
+            continue
+        for entry in entries:
+            p, group = entry.get("product") or {}, entry.get("bonusGroup") or {}
+            name = p.get("title") or group.get("segmentDescription")
+            deal = p.get("bonusMechanism") or group.get("discountDescription")
+            price = f' (€{p["currentPrice"]:.2f})' if p.get("currentPrice") else ""
+            if name and deal:
+                out.append(f"{category}: {name}: {deal}{price}")
+    return out
+
+
+def cost(lines):
+    return sum(line["price"] * line["qty"] for line in lines if line.get("price"))
+
+
+def plan_blocks(plan):
+    """The plan's Slack post: every product as a ticked box, and the buttons."""
+    lines = plan["lines"]
+    head = (f'*Meal plan for the week of {plan["monday"]}*: {len(lines)} products, about €{cost(lines):.2f} at '
+            "today's prices. Untick what you already have, then add the rest to the AH basket. "
+            "The meals are in the thread.")
+    blocks = [{"type": "section", "text": {"type": "mrkdwn", "text": head}}]
+    options = []
+    for n, line in enumerate(lines):
+        price = f' €{line["price"] * line["qty"]:.2f}' if line.get("price") else ""
+        text = f'{line["qty"]}× {line["label"]}'[:75 - len(price)] + price  # Slack allows 75 characters
+        options.append({"text": {"type": "plain_text", "text": text}, "value": str(n)})
+    for n in range(0, len(options), 10):  # at most 10 boxes in a group
+        group = options[n:n + 10]
+        blocks.append({"type": "actions", "block_id": f"plan-items-{n // 10}", "elements": [
+            {"type": "checkboxes", "action_id": "plan_items", "options": group, "initial_options": group}]})
+    notes = ([f'Check you have: {", ".join(plan["pantry"])}'] if plan["pantry"] else []) + (
+        [f'Not sure which AH product, so left out: {", ".join(plan["missing"])}'] if plan["missing"] else [])
+    if notes:
+        blocks.append({"type": "context", "elements": [{"type": "mrkdwn", "text": "\n".join(notes)[:3000]}]})
+    blocks.append({"type": "actions", "block_id": "plan-buttons", "elements": [
+        {"type": "button", "action_id": "plan_add", "style": "primary",
+         "text": {"type": "plain_text", "text": "Add to AH basket"}},
+        {"type": "button", "action_id": "plan_again", "text": {"type": "plain_text", "text": "Make a new plan"}}]})
+    return blocks
+
+
+def meals(days):
+    return "\n\n".join(f'*{d.get("day", "")}*\n' + "\n".join(f"{m.title()}: {d[m]}" for m in MEALS if d.get(m))
+                       for d in days if isinstance(d, dict))
+
+
+def make_plan(con, note=""):
+    """Plan the week's meals around AH's bonus deals and post them to Slack with the products to add."""
+    monday = plan_week()
+    put(con, "plan:tried", monday)
+    with LOCK:  # AH rotates the refresh token, so refresh one at a time
+        try:
+            token = user_token(con)
+        except (LoggedOut, OSError, ValueError, KeyError):
+            token = None
+    try:
+        offers = deals(monday)
+    except (OSError, ValueError, KeyError, IndexError) as e:
+        log(f"no bonus deals: {e}")
+        offers = []
+    prefs = "\n".join(f"- {p}" for p in preferences(con)) or "(none)"
+    answer = llm(PLAN, f'Household: {get(con, "household") or "(not given)"}\nPreferences:\n{prefs}\n'
+                       f'Note for this week: {note or "(none)"}\nBonus deals that week:\n'
+                 + ("\n".join(offers) or "(none)"))
+    days, shopping = answer.get("days"), answer.get("shopping")
+    if not (isinstance(days, list) and isinstance(shopping, list) and days and shopping):
+        raise ValueError("the LLM sent no plan")
+    found, missing = [], []
+    for want in shopping:
+        want = want if isinstance(want, dict) else {"item": want}
+        item, amount = str(want.get("item") or "").strip(), str(want.get("amount") or "enough for a week")
+        try:
+            pick = product(con, item, token) if item else {"id": None}
+        except (OSError, ValueError, KeyError) as e:
+            log(f"matching {item!r} for the meal plan failed: {e}")
+            pick = {"id": None}
+        if pick["id"] and pick.get("sure"):
+            found.append((item, amount, pick))
+        elif item:
+            missing.append(item)
+    current = {h["id"]: h for h in products_by_id([pick["id"] for _, _, pick in found])}
+    packs = llm(PACKS, "\n".join(f'{n}. {amount} {item}: {(current.get(pick["id"]) or pick)["label"]}'
+                                 for n, (item, amount, pick) in enumerate(found, 1))).get("packs") if found else []
+    lines = {}
+    for n, (_, _, pick) in enumerate(found):
+        try:
+            qty = max(1, int(packs[n]))
+        except (IndexError, KeyError, TypeError, ValueError):
+            qty = 1
+        now = current.get(pick["id"]) or {}
+        line = lines.setdefault(pick["id"], {"id": pick["id"], "label": now.get("label") or pick["label"],
+                                             "price": now.get("price"), "qty": 0})
+        line["qty"] += qty
+    plan = {"monday": monday, "days": days, "lines": list(lines.values()), "missing": missing,
+            "pantry": [str(p) for p in answer.get("pantry") or []]}
+    posted = slack_call("chat.postMessage", {"text": f"Meal plan for the week of {monday}",
+                                             "blocks": plan_blocks(plan), "unfurl_links": False})
+    if not posted:
+        raise ValueError("Slack didn't take the plan")
+    slack(meals(days), posted["ts"])
+    with LOCK:
+        put(con, "plan", dict(plan, ts=posted["ts"]))
+
+
+_planning = threading.Lock()
+
+
+def start_plan(note=""):
+    """Make a meal plan in the background, since matching its products takes minutes.
+
+    False when one is already on its way.
+    """
+    if not _planning.acquire(blocking=False):
+        return False
+
+    def run():
+        try:
+            with connect() as con:
+                make_plan(con, note)
+        except Exception as e:  # nobody else would hear of it
+            log(f"meal plan failed: {e!r}")
+            slack(f"Making the meal plan failed ({e}). Post `plan` to try again.")
+        finally:
+            _planning.release()
+
+    threading.Thread(target=run, daemon=True).start()
+    return True
+
+
+def replace(ts, text):
+    """Swap a plan post's boxes and buttons for a line of text."""
+    slack_call("chat.update", {"ts": ts, "text": text, "blocks": [
+        {"type": "section", "text": {"type": "mrkdwn", "text": text}}]})
+
+
+def ticked(plan, state):
+    """The plan's lines still ticked. A group Slack sends no state for counts as untouched, so all ticked."""
+    values, picked = (state or {}).get("values") or {}, set()
+    for n in range(0, len(plan["lines"]), 10):
+        group = values.get(f"plan-items-{n // 10}")
+        picked |= set(range(n, n + 10)) if group is None else {
+            int(o["value"]) for o in (group.get("plan_items") or {}).get("selected_options") or []}
+    return [line for n, line in enumerate(plan["lines"]) if n in picked]
+
+
+def clicked(payload):
+    """A button on a meal plan post: put the ticked products in the basket, or make a new plan."""
+    action = ((payload.get("actions") or [{}])[0]).get("action_id")
+    ts = (payload.get("container") or {}).get("message_ts")
+    if action not in ("plan_add", "plan_again"):
+        return  # ticking a box needs no answer
+    with LOCK, connect() as con:
+        plan = get(con, "plan") or {}
+        if plan.get("ts") != ts:
+            return replace(ts, "This plan was replaced by a newer one.")
+        if action == "plan_add":
+            if "todo" in plan:
+                return  # a second click before Slack swapped the buttons out
+            chosen = ticked(plan, payload.get("state"))
+            plan["todo"] = [{"id": line["id"], "qty": line["qty"], "label": line["label"]} for line in chosen]
+            put(con, "plan", plan)
+            replace(ts, f'Approved by <@{(payload.get("user") or {}).get("id")}>: {len(chosen)} of '
+                        f'{len(plan["lines"])} products, about €{cost(chosen):.2f}, go to the AH basket.')
+    if action == "plan_again":
+        replace(ts, "Making a new plan, give me a few minutes.")
+        start_plan()
+    else:
+        sync([])
+
+
+def listen():
+    """Take button clicks from Slack over Socket Mode, so the server needs no public address."""
+    app_token = ENV("SLACK_APP_TOKEN")
+    if not app_token:
+        return log("SLACK_APP_TOKEN is not set, so the meal plan buttons do nothing")
+    from slack_sdk.socket_mode import SocketModeClient
+    from slack_sdk.socket_mode.response import SocketModeResponse
+
+    def on_request(client, req):
+        client.send_socket_mode_response(SocketModeResponse(envelope_id=req.envelope_id))
+        if req.type == "interactive" and req.payload.get("type") == "block_actions":
+            try:
+                clicked(req.payload)
+            except Exception as e:  # the Slack client would swallow it
+                log(f"slack button failed: {e!r}")
+
+    client = SocketModeClient(app_token=app_token)
+    client.socket_mode_request_listeners.append(on_request)
+    while True:  # it reconnects by itself once connected
+        try:
+            return client.connect()
+        except Exception as e:
+            log(f"slack socket mode failed, trying again in a minute: {e!r}")
+            time.sleep(60)
+
+
 HELP = """Post one of these here:
 search pindakaas: AH products with their ids
 map pindakaas 220739: always use that product (map shampoo none: not from AH)
 prefer Hellmann's for mayonnaise: a preference that beats price and health
 preferences: list the preferences
-unprefer 2: remove preference 2"""
-COMMAND = re.compile(r"(search|map|prefer|preferences|unprefer|help)\b\s*(.*)", re.I | re.S)
+unprefer 2: remove preference 2
+plan: a meal plan for the week, now (plan more fish: with a note)
+household two adults losing weight, a toddler: who the meal plans are for"""
+COMMAND = re.compile(r"(search|map|prefer|preferences|unprefer|plan|household|help)\b\s*(.*)", re.I | re.S)
 
 
 def command(con, text, token=None):
@@ -459,6 +706,12 @@ def command(con, text, token=None):
     if verb == "map" and mapping:
         pid = None if mapping[2].lower() == "none" else int(mapping[2])
         return f"{mapping[1]}: {set_mapping(con, mapping[1], pid)}"
+    if verb == "plan":
+        return "Making a meal plan, give me a few minutes." if start_plan(rest) else "A meal plan is on its way."
+    if verb == "household":
+        if rest:
+            put(con, "household", " ".join(rest.split()))
+        return get(con, "household") or "Not set. Post: household <who eats, their goals, how much they cook>"
     if verb == "prefer" and rest:
         prefs = preferences(con, add=rest)
     elif verb == "unprefer" and rest.isdigit():
@@ -497,7 +750,7 @@ def alert(con, kind, text):
 
 
 def describe(line):
-    titles = " + ".join(i["title"] for i in line["items"]) or "on bonus"
+    titles = " + ".join(i["title"] for i in line["items"]) or line.get("why", "on bonus")
     return f'• {titles}: {line["label"]}' + (f' ×{line["qty"]}' if line["qty"] > 1 else "")
 
 
@@ -518,6 +771,8 @@ def sync(items, dry_run=False):
                 commands(con, token)
             except (OSError, ValueError, KeyError) as e:
                 notes.append(f"slack commands failed: {e}")
+            if plan_due(con):
+                start_plan()
         lines, unsure = {}, []
         for item in items:
             if item["id"] in added:
@@ -545,7 +800,13 @@ def sync(items, dry_run=False):
             for n, _ in new_unsure:
                 sql(con, "update products set told = 1 where name = %s", (n.casefold(),))
             con.commit()
+        meal = None
         if not dry_run:
+            meal = get(con, "plan")
+            for entry in (meal or {}).get("todo") or []:
+                line = lines.setdefault(entry["id"], {"label": entry["label"], "qty": 0, "items": []})
+                line["qty"] += entry["qty"]
+                line.setdefault("why", "meal plan")
             try:
                 offer_specials(con)
                 for pid, ts, text in accepted_specials(con):
@@ -593,6 +854,9 @@ def sync(items, dry_run=False):
                 sql(con, "update specials set added = 1 where ts = %s", (ts,))
                 slack_call("reactions.add", {"name": "white_check_mark", "timestamp": ts})
         con.commit()
+        if meal and meal.get("todo"):
+            landed = {pid for pid, line in lines.items() if line in done}
+            put(con, "plan", dict(meal, todo=[e for e in meal["todo"] if e["id"] not in landed]))
         text = "Added to the AH basket:\n" + "\n".join(map(describe, done)) if done else ""
         if done:
             slack(text)
@@ -702,6 +966,7 @@ def main():
         for statement in SCHEMA:
             sql(con, statement)
         con.commit()
+    threading.Thread(target=listen, daemon=True).start()
     log(f"listening, writes {'on' if WRITE else 'off'}")
     ThreadingHTTPServer(("", int(ENV("PORT", "8080"))), Handler).serve_forever()
 
