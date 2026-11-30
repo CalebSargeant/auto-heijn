@@ -657,30 +657,20 @@ def clicked(payload):
         sync([])
 
 
-def listen():
-    """Take button clicks from Slack over Socket Mode, so the server needs no public address."""
-    app_token = ENV("SLACK_APP_TOKEN")
-    if not app_token:
-        return log("SLACK_APP_TOKEN is not set, so the meal plan buttons do nothing")
-    from slack_sdk.socket_mode import SocketModeClient
-    from slack_sdk.socket_mode.response import SocketModeResponse
+def signed(headers, body):
+    """Whether a request carries Slack's v0 signature for this app, made in the last five minutes."""
+    secret, stamp = ENV("SLACK_SIGNING_SECRET", ""), headers.get("X-Slack-Request-Timestamp", "")
+    if not (secret and stamp.isdigit() and abs(time.time() - int(stamp)) < 300):
+        return False
+    mine = hmac.new(secret.encode(), b"v0:" + stamp.encode() + b":" + body, "sha256").hexdigest()
+    return hmac.compare_digest("v0=" + mine, headers.get("X-Slack-Signature", ""))
 
-    def on_request(client, req):
-        client.send_socket_mode_response(SocketModeResponse(envelope_id=req.envelope_id))
-        if req.type == "interactive" and req.payload.get("type") == "block_actions":
-            try:
-                clicked(req.payload)
-            except Exception as e:  # the Slack client would swallow it
-                log(f"slack button failed: {e!r}")
 
-    client = SocketModeClient(app_token=app_token)
-    client.socket_mode_request_listeners.append(on_request)
-    while True:  # it reconnects by itself once connected
-        try:
-            return client.connect()
-        except Exception as e:
-            log(f"slack socket mode failed, trying again in a minute: {e!r}")
-            time.sleep(60)
+def on_click(payload):
+    try:
+        clicked(payload)
+    except Exception as e:  # a background thread has nobody else to tell
+        log(f"slack button failed: {e!r}")
 
 
 HELP = """Post one of these here:
@@ -932,6 +922,16 @@ class Handler(BaseHTTPRequestHandler):
         url = urllib.parse.urlsplit(self.path)
         if url.path == "/healthz":
             return self.send(200, "ok", "text/plain")
+        if url.path == "/slack/interactions" and self.command == "POST":
+            body = self.body()
+            if not signed(self.headers, body):  # Slack's signature stands in for the bridge token
+                return self.send(401, {"error": "bad signature"})
+            try:
+                payload = json.loads(urllib.parse.parse_qs(body.decode()).get("payload", ["{}"])[0])
+            except ValueError:
+                return self.send(400, {"error": "no payload"})
+            threading.Thread(target=on_click, args=(payload,), daemon=True).start()  # Slack waits 3 s at most
+            return self.send(200, "", "text/plain")
         if not self.authorised():
             if url.path.startswith("/api/"):
                 return self.send(401, {"error": "unauthorised"})
@@ -966,7 +966,6 @@ def main():
         for statement in SCHEMA:
             sql(con, statement)
         con.commit()
-    threading.Thread(target=listen, daemon=True).start()
     log(f"listening, writes {'on' if WRITE else 'off'}")
     ThreadingHTTPServer(("", int(ENV("PORT", "8080"))), Handler).serve_forever()
 

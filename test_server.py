@@ -1,4 +1,5 @@
 import datetime
+import hmac
 import json
 import os
 import tempfile
@@ -6,6 +7,7 @@ import threading
 import time
 import unittest
 import urllib.error
+import urllib.parse
 import urllib.request
 from unittest import mock
 
@@ -483,6 +485,28 @@ class Http(unittest.TestCase):
             self.post({"Authorization": "Bearer wrong"})
         self.assertEqual(caught.exception.code, 401)
         self.assertEqual(self.post({"Authorization": "Bearer s3cret"})["complete"], ["A"])
+
+    def test_slack_clicks_need_slacks_signature(self):
+        payload = {"actions": [{"action_id": "plan_add"}]}
+        body = urllib.parse.urlencode({"payload": json.dumps(payload)}).encode()
+
+        def click(secret, stamp):
+            digest = hmac.new(secret.encode(), f"v0:{stamp}:".encode() + body, "sha256").hexdigest()
+            req = urllib.request.Request(self.url.replace("/api/sync", "/slack/interactions"), data=body, headers={
+                "X-Slack-Request-Timestamp": str(stamp), "X-Slack-Signature": "v0=" + digest})
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                return resp.status
+
+        done = threading.Event()
+        with mock.patch.dict(os.environ, {"SLACK_SIGNING_SECRET": "shh"}), \
+                mock.patch.object(server, "clicked", side_effect=lambda p: done.set()) as clicked:
+            for secret, stamp in (("wrong", int(time.time())), ("shh", int(time.time()) - 600)):
+                with self.assertRaises(urllib.error.HTTPError) as caught:
+                    click(secret, stamp)
+                self.assertEqual(caught.exception.code, 401)
+            self.assertEqual(click("shh", int(time.time())), 200)
+            self.assertTrue(done.wait(2))
+        clicked.assert_called_once_with(payload)
 
 
 class ParseItem(unittest.TestCase):
