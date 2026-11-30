@@ -1,0 +1,88 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { onRequest, type Env } from "./api/[[path]]";
+
+const env: Env = {
+  API_ORIGIN: "https://origin.test",
+  ACCESS_CLIENT_ID: "id",
+  ACCESS_CLIENT_SECRET: "secret",
+  APP_HOST: "app.test",
+};
+
+function stubUpstream(response = new Response("{}", { headers: { "content-type": "application/json" } })) {
+  const upstream = vi.fn<typeof fetch>(async () => response);
+  vi.stubGlobal("fetch", upstream);
+  return upstream;
+}
+
+function sent(upstream: ReturnType<typeof stubUpstream>): { url: string; headers: Headers } {
+  const [url, init] = upstream.mock.calls[0]!;
+  return { url: String(url), headers: new Headers(init?.headers) };
+}
+
+const request = (path: string, headers: Record<string, string> = {}, host = "app.test") =>
+  new Request(`https://${host}${path}`, { headers });
+
+afterEach(() => vi.unstubAllGlobals());
+
+describe("API proxy", () => {
+  it("returns 503 without an origin, as in previews", async () => {
+    const upstream = stubUpstream();
+    const response = await onRequest({ request: request("/api/recipes"), env: {} });
+    expect(response.status).toBe(503);
+    expect(upstream).not.toHaveBeenCalled();
+  });
+
+  it("refuses any other hostname and any route the web app doesn't use", async () => {
+    const upstream = stubUpstream();
+    for (const [path, host] of [["/api/recipes", "auto-heijn.pages.dev"], ["/api/sync", "app.test"],
+                                ["/api/recipesx", "app.test"]] as const) {
+      expect((await onRequest({ request: request(path, {}, host), env })).status).toBe(404);
+    }
+    expect(upstream).not.toHaveBeenCalled();
+  });
+
+  it("drops inbound headers and sets its own", async () => {
+    const upstream = stubUpstream();
+    await onRequest({
+      request: request("/api/recipes/abc?x=1", {
+        "cf-connecting-ip": "198.51.100.9",
+        "x-forwarded-for": "203.0.113.7",
+        "x-client-ip": "203.0.113.7",
+        authorization: "Bearer nope",
+        "cf-access-client-id": "attacker",
+        "cf-access-client-secret": "attacker",
+        "x-viewer-assertion": "forged",
+        origin: "https://app.test",
+      }),
+      env,
+    });
+    const { url, headers } = sent(upstream);
+    expect(url).toBe("https://origin.test/api/recipes/abc?x=1");
+    expect(headers.get("x-client-ip")).toBe("198.51.100.9");
+    expect(headers.get("cf-access-client-id")).toBe("id");
+    expect(headers.get("cf-access-client-secret")).toBe("secret");
+    expect(headers.get("origin")).toBe("https://app.test");
+    for (const name of ["x-forwarded-for", "authorization", "x-viewer-assertion"]) {
+      expect(headers.has(name)).toBe(false);
+    }
+  });
+
+  it("forwards only the session cookie and turns the Access JWT into the viewer assertion", async () => {
+    const upstream = stubUpstream();
+    await onRequest({
+      request: request("/api/auth/enroll/options", {
+        cookie: "other=1; __Host-ah_session=abc; CF_Authorization=jwt-from-cookie",
+      }),
+      env,
+    });
+    const { headers } = sent(upstream);
+    expect(headers.get("cookie")).toBe("__Host-ah_session=abc");
+    expect(headers.get("x-viewer-assertion")).toBe("jwt-from-cookie");
+  });
+
+  it("maps an upstream redirect to 502", async () => {
+    stubUpstream(new Response(null, { status: 302, headers: { location: "https://login" } }));
+    const response = await onRequest({ request: request("/api/recipes"), env });
+    expect(response.status).toBe(502);
+  });
+});

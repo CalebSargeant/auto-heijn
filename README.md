@@ -2,7 +2,7 @@
 
 Fills your Albert Heijn basket from an Apple Reminders shopping list. You check out yourself.
 
-Two parts:
+Three parts:
 
 - **The server** (`server.py`, a container) matches list items to AH products with AH's product search
   and an LLM, adds them to your AH basket through the API behind the AH app, and posts what it added to
@@ -10,6 +10,8 @@ Two parts:
 - **The bridge** (`auto_heijn.py`, a Homebrew service on a Mac) sends the open reminders to the server
   every few minutes and ticks the ones the server put in the basket. Reminders only exist on Apple
   devices, so this part has to run on a Mac.
+- **The web app** (`web/`, on Cloudflare Pages) keeps the household's recipes, which the meal plan uses
+  first. It installs on a phone's home screen.
 
 Not affiliated with Albert Heijn. AH doesn't document its app API and may change it.
 
@@ -36,6 +38,9 @@ docker run -p 8080:8080 -e BRIDGE_TOKEN=... -e DATABASE_URL=... ghcr.io/calebsar
 | `LLM_URL`, `LLM_MODEL`, `LLM_API_KEY` | An OpenAI-compatible chat endpoint (`/v1/chat/completions`). |
 | `SLACK_BOT_TOKEN`, `SLACK_CHANNEL` | Where it posts. The bot needs `chat:write`, `reactions:write` and `channels:history` (`groups:history` for a private channel), and must be in the channel. |
 | `SLACK_SIGNING_SECRET` | The Slack app's signing secret, for the meal plan buttons. Slack sends each click to `/slack/interactions`, the app's Interactivity Request URL, so Slack must be able to reach that path. When another service holds the app's Socket Mode connection, it can pass the clicks on to that path instead, signed the same way. |
+| `APP_ORIGIN` | The recipes web app's address, such as `https://recipes.example.com`. Passkeys belong to its host. |
+| `HOUSEHOLD_EMAILS` | Comma-separated emails that may add a passkey and sign in to the web app. |
+| `ACCESS_TEAM_DOMAIN`, `ACCESS_PROXY_AUD`, `ACCESS_PROXY_CLIENT_ID`, `ACCESS_ENROLL_AUD` | Cloudflare Access for the web app: the team domain, the audience tags of the origin and enrol apps, and the client id of the Pages Function's service token. |
 | `PORT` | Default `8080`. |
 
 Run it where AH sees a home internet connection. AH's bot protection is stricter with datacenter
@@ -129,8 +134,38 @@ dinner and snacks for each day, built around next week's AH bonus deals, which A
 - The products go into the basket with the same checks as the list: nothing while an order is open or a
   delivery is booked, and nothing while `AH_WRITE` is off.
 - The plan follows what `household` says about the people, their goals and how much they want to cook.
+- Saved recipes from the web app come first: the plan uses the ones it planned longest ago for the meals
+  they suit, scaled to the household, and fills the rest of the week as before. The post names them, and
+  their meals say "(saved recipe)" in the thread.
 - **Make a new plan** replaces it, and so does `plan`. Before Friday, `plan` plans the current week.
   Prices are today's, so the total is an estimate.
+
+## Recipes web app
+
+`web/` holds the household's recipes for the meal plan to build on: a name, servings, ingredients with
+amounts, and steps or a link. It installs on an iPhone from Safari with Share, Add to Home Screen.
+
+- It runs on Cloudflare Pages. A Pages Function passes `/api/auth/*` and `/api/recipes*` to the server
+  through a Cloudflare Tunnel, behind an Access app that admits only the Function's service token, and
+  the server checks the JWT Access adds to each of those requests.
+- Sign-in uses passkeys. Add one once at `/enroll`, which sits behind an Access login, with an email
+  from `HOUSEHOLD_EMAILS`. After that the app signs in with Face ID, and a session lasts a year.
+- Each recipe is a row in the server's database, so edits from two phones don't overwrite each other.
+  The plan sees every recipe; a long book goes to it in short form rather than cut.
+- Name ingredients the way you would search for them at AH. The plan matches them like list items.
+
+To set it up:
+
+1. Create the Pages project, `npx wrangler pages project create auto-heijn --production-branch main`,
+   and give it a custom domain.
+2. In the project's production environment, set `APP_HOST` (the custom domain), `API_ORIGIN` (the
+   tunnel's hostname, with `https://`), and `ACCESS_CLIENT_ID` and `ACCESS_CLIENT_SECRET` (the service
+   token). Previews get none of these, so they never reach the server.
+3. In this repository, set the secrets `CLOUDFLARE_API_TOKEN` (Pages edit) and `CLOUDFLARE_ACCOUNT_ID`
+   and the variable `PAGES_DEPLOY` to `true`. Every push to `main` that touches `web/` then deploys.
+4. Give the server `APP_ORIGIN`, `HOUSEHOLD_EMAILS` and the `ACCESS_*` variables.
+
+The icons are drawn from `web/public/icons/icon.svg` and `icon-full.svg`; replace the PNGs to change them.
 
 ## Run by hand
 
