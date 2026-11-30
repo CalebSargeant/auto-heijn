@@ -264,7 +264,7 @@ class MealPlan(unittest.TestCase):
 
     def setUp(self):
         self.con = fresh_db(self)
-        self.calls, self.posts, self.prompts, self.lines, self.puts = [], [], [], {}, []
+        self.calls, self.posts, self.prompts, self.lines, self.puts, self.saved = [], [], [], {}, [], {}
         now = [{"id": 1, "label": "AH Kipfilet (500 g)", "price": 4.99},
                {"id": 2, "label": "AH Magere kwark (1 kg)", "price": 2.49}]
         for patch in (mock.patch.object(server, "WRITE", True),
@@ -291,7 +291,8 @@ class MealPlan(unittest.TestCase):
         self.prompts.append(prompt)
         if system is server.PACKS:
             return {"packs": [2, 1, 2]}
-        return {"days": [{"day": "Monday", "breakfast": "Kwark with berries", "dinner": "Chicken stir-fry"}],
+        return {"days": [{"day": "Monday", "breakfast": "Kwark with berries", "dinner": "Chicken stir-fry",
+                          "saved": self.saved}],
                 "shopping": [{"item": "kipfilet", "amount": "1 kg"}, {"item": "kipdijfilet", "amount": "400 g"},
                              {"item": "magere kwark", "amount": "2 kg"}, "drakenfruit", "zeekraal"],
                 "pantry": ["olijfolie"]}
@@ -329,6 +330,20 @@ class MealPlan(unittest.TestCase):
                       body["blocks"][2]["elements"][0]["text"])
         self.assertEqual(self.posts, [("*Monday*\nBreakfast: Kwark with berries\nDinner: Chicken stir-fry", "P1")])
         self.assertEqual(server.get(self.con, "plan")["ts"], "P1")
+
+    def test_saved_recipes_come_first_and_rotate(self):
+        server.put(self.con, "recipes", [
+            server.clean_recipe({"name": "Stew", "servings": 4, "ingredients": [{"item": "rundvlees", "amount": "500 g"}],
+                                 "steps": "Stew it."}, {"id": "a", "used": "2026-11-23"}),
+            server.clean_recipe({"name": "Soup", "servings": 2, "ingredients": [{"item": "linzen", "amount": "250 g"}],
+                                 "source": "https://example.com/soup"}, {"id": "b"})])
+        self.saved = {"dinner": 1, "lunch": "9"}  # there is no recipe 9, so the lunch is the planner's own
+        server.make_plan(self.con)
+        self.assertIn("Saved recipes:\n1. Soup (serves 2): 250 g linzen\n2. Stew (serves 4): 500 g rundvlees",
+                      self.prompts[0])
+        self.assertIn("Dinner: Chicken stir-fry (saved recipe)", self.posts[0][0])
+        self.assertIn("From your saved recipes: Soup\n", self.calls[0][1]["blocks"][2]["elements"][0]["text"])
+        self.assertEqual({r["id"]: r["used"] for r in server.recipes(self.con)}, {"a": "2026-11-23", "b": "2026-12-07"})
 
     def test_the_button_adds_the_ticked_products_once(self):
         server.make_plan(self.con)
@@ -489,6 +504,13 @@ class Http(unittest.TestCase):
         self.assertEqual(caught.exception.code, 401)
         self.assertEqual(self.post({"Authorization": "Bearer s3cret"})["complete"], ["A"])
 
+    def test_the_bridge_token_does_not_open_the_web_api(self):
+        req = urllib.request.Request(self.url.replace("/api/sync", "/api/recipes"),
+                                     headers={"Authorization": "Bearer s3cret"})
+        with self.assertRaises(urllib.error.HTTPError) as caught:
+            urllib.request.urlopen(req, timeout=5)
+        self.assertEqual(caught.exception.code, 401)
+
     def test_slack_clicks_need_slacks_signature(self):
         payload = {"actions": [{"action_id": "plan_add"}]}
         body = urllib.parse.urlencode({"payload": json.dumps(payload)}).encode()
@@ -518,6 +540,110 @@ class ParseItem(unittest.TestCase):
                             ("melk x3", ("melk", 3)), ("eieren 2x", ("eieren", 2)),
                             ("2 xylitol gum", ("2 xylitol gum", 1)), ("  volkoren   brood ", ("volkoren brood", 1))]:
             self.assertEqual(server.parse_item(title), want, title)
+
+
+class WebApp(unittest.TestCase):
+    ENVIRON = {"APP_ORIGIN": "https://app.example", "HOUSEHOLD_EMAILS": "a@example.com, B@example.com",
+               "ACCESS_TEAM_DOMAIN": "team.example", "ACCESS_PROXY_AUD": "proxy", "ACCESS_PROXY_CLIENT_ID": "fn",
+               "ACCESS_ENROLL_AUD": "enrol"}
+
+    def setUp(self):
+        self.con, self.viewer = fresh_db(self), None
+        for patch in (mock.patch.dict(os.environ, self.ENVIRON),
+                      mock.patch.object(server, "access_claims", side_effect=self.claims),
+                      mock.patch.object(server, "SIGN_INS", server.Limit(10))):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def claims(self, token, audience):
+        if (token, audience) == ("proxy-jwt", "proxy"):
+            return {"common_name": "fn"}
+        return self.viewer if (token, audience) == ("viewer-jwt", "enrol") else None
+
+    def call(self, method, path, body=None, cookie="", origin="https://app.example", proxy="proxy-jwt", **more):
+        headers = {"Cf-Access-Jwt-Assertion": proxy, "Origin": origin, "Cookie": cookie, "X-Client-Ip": "1.2.3.4",
+                   **{k.replace("_", "-"): v for k, v in more.items()}}
+        return server.web_api(method, path, headers, b"" if body is None else json.dumps(body).encode())
+
+    @staticmethod
+    def session(headers):
+        return next(v for k, v in headers if k == "Set-Cookie").split(";")[0]
+
+    def test_only_the_pages_function_gets_in(self):
+        self.assertEqual(self.call("GET", "/api/recipes", proxy="forged")[0], 401)
+        self.assertEqual(self.call("POST", "/api/auth/login/options", origin="https://evil.example")[0], 403)
+        self.assertEqual(self.call("GET", "/api/recipes")[0], 401)  # through the Function, but not signed in
+        cookie = self.session(server.start_session(self.con, "a@example.com"))
+        self.assertEqual(self.call("GET", "/api/recipes", cookie=cookie)[:2], (200, []))
+        with mock.patch.dict(os.environ, {"HOUSEHOLD_EMAILS": "b@example.com"}):  # left the household
+            self.assertEqual(self.call("GET", "/api/recipes", cookie=cookie)[0], 401)
+
+    def test_enrol_then_sign_in_with_the_passkey(self):
+        self.assertEqual(self.call("POST", "/api/auth/enroll/options", X_Viewer_Assertion="viewer-jwt")[0], 401)
+        self.viewer = {"email": "c@example.com"}
+        self.assertEqual(self.call("POST", "/api/auth/enroll/options", X_Viewer_Assertion="viewer-jwt")[0], 403)
+        self.viewer = {"email": "b@example.com"}
+        code, made, _ = self.call("POST", "/api/auth/enroll/options", X_Viewer_Assertion="viewer-jwt")
+        self.assertEqual((code, made["options"]["rp"]["id"]), (200, "app.example"))
+        registered = mock.Mock(credential_id=b"cred", credential_public_key=b"key", sign_count=0)
+        with mock.patch("webauthn.verify_registration_response", return_value=registered):
+            code, who, headers = self.call("POST", "/api/auth/register", {"challenge_id": made["challenge_id"],
+                                                                          "credential": {"id": "x"}})
+            self.assertEqual((code, who), (200, {"email": "b@example.com"}))
+            self.assertIn("HttpOnly; SameSite=Strict", headers[0][1])
+            self.assertEqual(self.call("POST", "/api/auth/register", {"challenge_id": made["challenge_id"]})[:2],
+                             (400, {"error": "challenge expired, start again"}))  # a challenge works once
+        cookie = self.session(headers)
+        self.assertEqual(self.call("GET", "/api/auth/me", cookie=cookie)[:2], (200, {"email": "b@example.com"}))
+
+        code, asked, _ = self.call("POST", "/api/auth/login/options")
+        with mock.patch("webauthn.verify_authentication_response", return_value=mock.Mock(new_sign_count=5)):
+            code, who, headers = self.call("POST", "/api/auth/login/verify", {
+                "challenge_id": asked["challenge_id"], "credential": {"rawId": "Y3JlZA"}})  # base64url of b"cred"
+        self.assertEqual((code, who), (200, {"email": "b@example.com"}))
+        self.assertEqual(server.sql(self.con, "select sign_count from passkeys").fetchall(), [(5,)])
+        cookie = self.session(headers)
+        self.assertEqual(self.call("POST", "/api/auth/logout", cookie=cookie)[0], 204)
+        self.assertEqual(self.call("GET", "/api/auth/me", cookie=cookie)[0], 401)
+
+    def test_sign_in_tries_are_limited(self):
+        codes = [self.call("POST", "/api/auth/login/options")[0] for _ in range(11)]
+        self.assertEqual(codes, [200] * 10 + [429])
+
+    def test_recipes_can_be_added_changed_and_deleted(self):
+        cookie = self.session(server.start_session(self.con, "a@example.com"))
+        code, made, _ = self.call("POST", "/api/recipes", {
+            "name": " Lentil  soup ", "servings": "4", "steps": "Boil.",
+            "ingredients": [{"item": "rode linzen", "amount": "250 g"}, {"item": ""}]}, cookie=cookie)
+        self.assertEqual((code, made["name"], made["servings"], made["ingredients"]),
+                         (201, "Lentil soup", 4, [{"item": "rode linzen", "amount": "250 g"}]))
+        self.assertEqual(self.call("PUT", "/api/recipes/" + made["id"], dict(made, servings=6), cookie=cookie)[1],
+                         dict(made, servings=6))
+        for bad in ({"name": "No steps", "servings": 2, "ingredients": [{"item": "ui"}]},
+                    {"name": "Bad link", "servings": 2, "ingredients": [{"item": "ui"}], "source": "javascript:x"}):
+            self.assertEqual(self.call("POST", "/api/recipes", bad, cookie=cookie)[0], 400)
+        self.assertEqual(self.call("DELETE", "/api/recipes/" + made["id"], cookie=cookie)[0], 204)
+        self.assertEqual(self.call("GET", "/api/recipes", cookie=cookie)[1], [])
+
+
+class AccessTokens(unittest.TestCase):
+    def test_only_tokens_access_signed_for_the_audience_pass(self):
+        import jwt
+        from cryptography.hazmat.primitives.asymmetric import rsa
+
+        key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        client = mock.Mock(**{"get_signing_key_from_jwt.return_value": mock.Mock(key=key.public_key())})
+
+        def token(**claims):
+            claims = {"iss": "https://team.example", "aud": "proxy", "exp": time.time() + 60, **claims}
+            return jwt.encode(claims, key, algorithm="RS256")
+
+        with mock.patch.dict(os.environ, {"ACCESS_TEAM_DOMAIN": "team.example"}), \
+                mock.patch.object(jwt, "PyJWKClient", return_value=client), mock.patch.dict(server._jwks, clear=True):
+            self.assertEqual(server.access_claims(token(common_name="fn"), "proxy")["common_name"], "fn")
+            for bad in (token(aud="other"), token(iss="https://evil.example"), token(exp=time.time() - 60)):
+                self.assertIsNone(server.access_claims(bad, "proxy"))
+            self.assertIsNone(server.access_claims("", "proxy"))
 
 
 if __name__ == "__main__":

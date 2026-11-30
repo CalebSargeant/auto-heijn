@@ -7,11 +7,14 @@ server posts what it added to Slack, and it answers with the reminder ids to tic
 """
 import base64
 import datetime
+import hashlib
 import hmac
 import html
+import http.cookies
 import json
 import os
 import re
+import secrets
 import sqlite3
 import threading
 import time
@@ -44,7 +47,15 @@ SCHEMA = [
     " ts double precision)",
     "create table if not exists specials (id bigint, week text, ts text, label text, added integer default 0,"
     " primary key (id, week))",
+    "create table if not exists passkeys (id text primary key, email text, public_key text, sign_count bigint,"
+    " ts double precision)",
+    "create table if not exists sessions (hash text primary key, email text, expires double precision,"
+    " used double precision)",
+    "create table if not exists challenges (id text primary key, challenge text, email text,"
+    " expires double precision)",
 ]
+SESSION = "__Host-ah_session"
+YEAR = 365 * 86400
 QUANTITY = [re.compile(p, re.I) for p in (
     r"(?P<n>\d+)\s*[x×]\s+(?P<name>.+)",
     r"(?P<name>.+?)\s+[x×]\s*(?P<n>\d+)",
@@ -66,7 +77,7 @@ pick is null when no candidate is the thing on the list; then give search words 
 sure is false when the entry is ambiguous or no candidate clearly fits."""
 PLAN = """You plan a week of meals for a household that shops at Albert Heijn in the Netherlands.
 You get the household (who eats, their goals, how much they want to cook), its standing preferences,
-a note for this week, and AH's bonus deals for that week.
+its saved recipes, a note for this week, and AH's bonus deals for that week.
 Plan breakfast, lunch, dinner and snacks for each day from Monday to Sunday.
 - Meet each person's goal. Weight loss means a moderate calorie deficit with plenty of protein. Children
   are never on a deficit and a breastfeeding mother at most on a mild one. Young children eat the family
@@ -74,12 +85,16 @@ Plan breakfast, lunch, dinner and snacks for each day from Monday to Sunday.
 - Spend as little as you can: build the meals around the bonus deals, use each ingredient in several
   meals so little is thrown away, and prefer AH's own brand for basics.
 - Cook as much as the household says it wants to, and keep it simple when it says nothing.
+- Saved recipes come first: use them for the meals they suit, in the order given, each at most once,
+  then plan the rest of the week as usual. Scale a saved recipe from its servings to the household,
+  put its ingredients on the shopping list, and give its number under "saved" for that meal.
 - Keep each meal to one short line in English.
 - The shopping list covers everything the week needs except pantry staples the household likely has
   (oil, salt, pepper, dried herbs and spices), which go under pantry. Write each item as Dutch search words
   that find it at AH, such as "kipfilet" or "magere kwark", with the amount the whole week needs.
 Answer with JSON only:
-{"days": [{"day": "Monday", "breakfast": "...", "lunch": "...", "dinner": "...", "snacks": "..."}],
+{"days": [{"day": "Monday", "breakfast": "...", "lunch": "...", "dinner": "...", "snacks": "...",
+           "saved": {"<meal made from a saved recipe>": <its number>}}],
  "shopping": [{"item": "<Dutch search words>", "amount": "<for the week, e.g. 1.5 kg or 12 pieces>"}],
  "pantry": ["<staple to check>"]}"""
 PACKS = """You get a week's shopping list. Each numbered line has the amount the week needs and the Albert Heijn
@@ -90,6 +105,7 @@ STALE = 7 * 86400  # prices and bonuses change weekly, so a pick older than this
 TICKS = {"shopping_trolley", "white_check_mark", "heavy_check_mark", "+1"}
 NUTRIENTS = {"ENER-": "energy", "PRO-": "protein", "FAT": "fat", "CHOAVL": "carbs", "SUGAR-": "sugar"}
 LOCK = threading.Lock()
+BOOK = threading.Lock()  # the recipe book's own, so a long sync holding LOCK doesn't stall the web app
 
 
 class LoggedOut(Exception):
@@ -461,6 +477,36 @@ def accepted_specials(con):
     return [row for row in rows if row[1] in ticked]
 
 
+def recipes(con):
+    """The saved recipes, as the web app last stored them."""
+    return get(con, "recipes") or []
+
+
+def clean_recipe(data, old=None):
+    """A recipe from the web app, checked field by field. Its id and last use come from the one it replaces."""
+    if not isinstance(data, dict):
+        raise ValueError("a recipe is a JSON object")
+    try:
+        servings = int(data.get("servings"))
+    except (TypeError, ValueError):
+        servings = 0
+    ingredients = [{"item": " ".join(str(i.get("item") or "").split())[:100],
+                    "amount": " ".join(str(i.get("amount") or "").split())[:40]}
+                   for i in data.get("ingredients") or [] if isinstance(i, dict)]
+    recipe = {"id": (old or {}).get("id") or uuid.uuid4().hex[:12],
+              "name": " ".join(str(data.get("name") or "").split())[:120], "servings": servings,
+              "ingredients": [i for i in ingredients if i["item"]][:60],
+              "steps": str(data.get("steps") or "").strip()[:8000],
+              "source": str(data.get("source") or "").strip()[:500], "used": (old or {}).get("used", "")}
+    if not (recipe["name"] and 1 <= servings <= 20 and recipe["ingredients"]):
+        raise ValueError("a recipe needs a name, 1 to 20 servings and at least one ingredient")
+    if recipe["source"] and not re.fullmatch(r"https?://\S+", recipe["source"]):
+        raise ValueError("the source must be a web address")
+    if not (recipe["steps"] or recipe["source"]):
+        raise ValueError("a recipe needs steps or a source link")
+    return recipe
+
+
 def plan_week(today=None):
     """The Monday a new meal plan is for: next week's from Friday on, when AH shows next week's bonus."""
     today = today or datetime.date.today()
@@ -519,7 +565,8 @@ def plan_blocks(plan):
         group = options[n:n + 10]
         blocks.append({"type": "actions", "block_id": f"plan-items-{n // 10}", "elements": [
             {"type": "checkboxes", "action_id": "plan_items", "options": group, "initial_options": group}]})
-    notes = ([f'Check you have: {", ".join(plan["pantry"])}'] if plan["pantry"] else []) + (
+    notes = ([f'From your saved recipes: {", ".join(plan["recipes"])}'] if plan.get("recipes") else []) + (
+        [f'Check you have: {", ".join(plan["pantry"])}'] if plan["pantry"] else []) + (
         [f'No AH product found, so left out: {", ".join(plan["missing"])}'] if plan["missing"] else [])
     if notes:
         blocks.append({"type": "context", "elements": [{"type": "mrkdwn", "text": "\n".join(notes)[:3000]}]})
@@ -531,8 +578,9 @@ def plan_blocks(plan):
 
 
 def meals(days):
-    return "\n\n".join(f'*{d.get("day", "")}*\n' + "\n".join(f"{m.title()}: {d[m]}" for m in MEALS if d.get(m))
-                       for d in days if isinstance(d, dict))
+    return "\n\n".join(f'*{d.get("day", "")}*\n' + "\n".join(
+        f"{m.title()}: {d[m]}" + (" (saved recipe)" if m in d.get("saved", {}) else "") for m in MEALS if d.get(m))
+        for d in days if isinstance(d, dict))
 
 
 def make_plan(con, note=""):
@@ -550,12 +598,22 @@ def make_plan(con, note=""):
         log(f"no bonus deals: {e}")
         offers = []
     prefs = "\n".join(f"- {p}" for p in preferences(con)) or "(none)"
+    saved = sorted(recipes(con), key=lambda r: r["used"])[:12]  # least recently planned first; never is ""
+    book = "\n".join(f'{n}. {r["name"]} (serves {r["servings"]}): '
+                     + ", ".join(f'{i["amount"]} {i["item"]}'.strip() for i in r["ingredients"])
+                     for n, r in enumerate(saved, 1)) or "(none)"
     answer = llm(PLAN, f'Household: {get(con, "household") or "(not given)"}\nPreferences:\n{prefs}\n'
-                       f'Note for this week: {note or "(none)"}\nBonus deals that week:\n'
+                       f'Saved recipes:\n{book}\nNote for this week: {note or "(none)"}\nBonus deals that week:\n'
                  + ("\n".join(offers) or "(none)"))
     days, shopping = answer.get("days"), answer.get("shopping")
     if not (isinstance(days, list) and isinstance(shopping, list) and days and shopping):
         raise ValueError("the LLM sent no plan")
+    for d in days:
+        if isinstance(d, dict):
+            given = d.get("saved") if isinstance(d.get("saved"), dict) else {}
+            d["saved"] = {m: int(n) for m, n in given.items()
+                          if m in MEALS and str(n).isdigit() and 1 <= int(n) <= len(saved)}
+    picked = [saved[n - 1] for n in sorted({n for d in days if isinstance(d, dict) for n in d["saved"].values()})]
     found, missing = [], []
     for want in shopping:
         want = want if isinstance(want, dict) else {"item": want}
@@ -584,7 +642,7 @@ def make_plan(con, note=""):
         line["qty"] += qty
         line["guess"] = line["guess"] and not pick.get("sure")
     plan = {"monday": monday, "days": days, "lines": list(lines.values()), "missing": missing,
-            "pantry": [str(p) for p in answer.get("pantry") or []]}
+            "pantry": [str(p) for p in answer.get("pantry") or []], "recipes": [r["name"] for r in picked]}
     posted = slack_call("chat.postMessage", {"text": f"Meal plan for the week of {monday}",
                                              "blocks": plan_blocks(plan), "unfurl_links": False})
     if not posted:
@@ -592,6 +650,10 @@ def make_plan(con, note=""):
     slack(meals(days), posted["ts"])
     with LOCK:
         put(con, "plan", dict(plan, ts=posted["ts"]))
+    if picked:
+        with BOOK:  # the web app may have changed the book meanwhile, so mark the uses on a fresh copy
+            ids = {r["id"] for r in picked}
+            put(con, "recipes", [dict(r, used=monday) if r["id"] in ids else r for r in recipes(con)])
 
 
 _planning = threading.Lock()
@@ -862,6 +924,226 @@ def sync(items, dry_run=False):
         return complete, notes + [text.strip()]
 
 
+def recipe_book(con, method, rid, data):
+    """List and add recipes at /api/recipes; read, change and delete one at /api/recipes/<id>."""
+    book = recipes(con)
+    old = next((r for r in book if r["id"] == rid), None) if rid else None
+    if not rid and method == "GET":
+        return 200, book
+    if not rid and method == "POST":
+        new = clean_recipe(data)
+        put(con, "recipes", book + [new])
+        return 201, new
+    if not old:
+        return 404, {"error": "no such recipe"}
+    if method == "GET":
+        return 200, old
+    if method == "PUT":
+        new = clean_recipe(data, old)
+        put(con, "recipes", [new if r is old else r for r in book])
+        return 200, new
+    if method == "DELETE":
+        put(con, "recipes", [r for r in book if r is not old])
+        return 204, ""
+    return 405, {"error": "method not allowed"}
+
+
+def household():
+    """Who may enrol a passkey for the web app and sign in with it."""
+    return {e.strip().lower() for e in ENV("HOUSEHOLD_EMAILS", "").split(",") if e.strip()}
+
+
+_jwks = {}
+
+
+def access_claims(token, audience):
+    """The claims of a Cloudflare Access JWT made for audience, or None when it doesn't check out."""
+    import jwt  # only the web app needs it
+
+    team = ENV("ACCESS_TEAM_DOMAIN", "")
+    if not (token and team and audience):
+        return None
+    issuer = f"https://{team}"
+    if issuer not in _jwks:
+        _jwks[issuer] = jwt.PyJWKClient(f"{issuer}/cdn-cgi/access/certs", lifespan=300)
+    try:
+        key = _jwks[issuer].get_signing_key_from_jwt(token).key
+        return jwt.decode(token, key, algorithms=["RS256"], audience=audience, issuer=issuer,
+                          options={"require": ["exp", "aud", "iss"]})
+    except jwt.PyJWTError:
+        return None
+
+
+def from_proxy(headers):
+    """Whether a request came from the web app's Pages Function, which Access vouches for with a JWT."""
+    client = ENV("ACCESS_PROXY_CLIENT_ID", "")
+    claims = access_claims(headers.get("Cf-Access-Jwt-Assertion", ""), ENV("ACCESS_PROXY_AUD", ""))
+    return bool(client and claims and claims.get("common_name") == client)
+
+
+class Limit:
+    """shortcut: a per-process fixed window, fine with one replica; keep counts in the database if that changes."""
+
+    def __init__(self, per_minute):
+        self.per_minute, self.window, self.counts = per_minute, 0, {}
+
+    def allow(self, key):
+        window = int(time.monotonic() // 60)
+        if window != self.window:
+            self.window, self.counts = window, {}
+        self.counts[key] = self.counts.get(key, 0) + 1
+        return self.counts[key] <= self.per_minute
+
+
+SIGN_INS = Limit(10)
+
+
+def digest(token):
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def cookie(token, age=YEAR):
+    return "Set-Cookie", f"{SESSION}={token}; Max-Age={age}; Path=/; Secure; HttpOnly; SameSite=Strict"
+
+
+def signed_in(con, headers):
+    """Who a request's session cookie signs in, its token, and a renewed cookie at most once a day."""
+    jar = http.cookies.SimpleCookie()
+    try:
+        jar.load(headers.get("Cookie", ""))
+    except http.cookies.CookieError:
+        return None, "", []
+    token, now = jar[SESSION].value if SESSION in jar else "", time.time()
+    row = sql(con, "select email, expires, used from sessions where hash = %s", (digest(token),)).fetchone()
+    if not (token and row) or row[1] <= now or row[0] not in household():
+        return None, "", []
+    if now - row[2] < 86400:
+        return row[0], token, []
+    sql(con, "update sessions set expires = %s, used = %s where hash = %s", (now + YEAR, now, digest(token)))
+    con.commit()
+    return row[0], token, [cookie(token)]
+
+
+def start_session(con, email):
+    token = secrets.token_urlsafe(32)
+    sql(con, "insert into sessions values (%s, %s, %s, %s)", (digest(token), email, time.time() + YEAR, time.time()))
+    con.commit()
+    return [cookie(token)]
+
+
+def save_challenge(con, challenge, email=None):
+    sql(con, "delete from challenges where expires < %s", (time.time(),))
+    cid = uuid.uuid4().hex
+    sql(con, "insert into challenges values (%s, %s, %s, %s)",
+        (cid, base64.urlsafe_b64encode(challenge).decode(), email, time.time() + 300))
+    con.commit()
+    return cid
+
+
+def take_challenge(con, cid):
+    """A challenge's bytes and the email it was made for, usable once and for five minutes."""
+    rows = sql(con, "delete from challenges where id = %s returning challenge, email, expires", (str(cid),)).fetchall()
+    con.commit()
+    if not rows or rows[0][2] <= time.time():
+        raise ValueError("challenge expired, start again")
+    return base64.urlsafe_b64decode(rows[0][0]), rows[0][1]
+
+
+def passkey(con, route, headers, data):
+    """Passkey sign-in: enrol once behind Access, then sign in with the passkey alone."""
+    import webauthn  # only the web app needs it
+    from webauthn.helpers import base64url_to_bytes, bytes_to_base64url, options_to_json_dict
+    from webauthn.helpers.exceptions import WebAuthnException
+    from webauthn.helpers.structs import (AuthenticatorSelectionCriteria, PublicKeyCredentialDescriptor,
+                                          ResidentKeyRequirement, UserVerificationRequirement)
+
+    origin, required = ENV("APP_ORIGIN", ""), UserVerificationRequirement.REQUIRED
+    rp_id = urllib.parse.urlsplit(origin).hostname
+    credential = data.get("credential") if isinstance(data.get("credential"), dict) else {}
+    if route == "enroll/options":
+        claims = access_claims(headers.get("X-Viewer-Assertion", ""), ENV("ACCESS_ENROLL_AUD", ""))
+        if not claims:
+            return 401, {"error": "sign in to Cloudflare Access first"}, []
+        email = str(claims.get("email", "")).lower()
+        if email not in household():
+            return 403, {"error": "not in the household"}, []
+        have = [PublicKeyCredentialDescriptor(id=base64url_to_bytes(row[0]))
+                for row in sql(con, "select id from passkeys where email = %s", (email,)).fetchall()]
+        options = webauthn.generate_registration_options(
+            rp_id=rp_id, rp_name="auto-heijn", user_name=email, user_id=hashlib.sha256(email.encode()).digest()[:16],
+            authenticator_selection=AuthenticatorSelectionCriteria(
+                resident_key=ResidentKeyRequirement.REQUIRED, user_verification=required),
+            exclude_credentials=have)
+        return 200, {"challenge_id": save_challenge(con, options.challenge, email),
+                     "options": options_to_json_dict(options)}, []
+    if route == "login/options":
+        options = webauthn.generate_authentication_options(rp_id=rp_id, user_verification=required)
+        return 200, {"challenge_id": save_challenge(con, options.challenge),
+                     "options": options_to_json_dict(options)}, []
+    if route == "register":  # outside Access: on phones the request after the ceremony never got through it
+        challenge, email = take_challenge(con, data.get("challenge_id"))
+        if not email or email not in household():
+            return 403, {"error": "not an enrol challenge"}, []
+        try:
+            made = webauthn.verify_registration_response(
+                credential=credential, expected_challenge=challenge, expected_rp_id=rp_id, expected_origin=origin,
+                require_user_verification=True)
+        except (WebAuthnException, ValueError, KeyError, TypeError):
+            return 400, {"error": "passkey not accepted"}, []
+        sql(con, "insert into passkeys values (%s, %s, %s, %s, %s)",
+            (bytes_to_base64url(made.credential_id), email, bytes_to_base64url(made.credential_public_key),
+             made.sign_count, time.time()))
+        return 200, {"email": email}, start_session(con, email)
+    if route == "login/verify":
+        challenge, _ = take_challenge(con, data.get("challenge_id"))
+        pid = str(credential.get("rawId") or "")
+        row = sql(con, "select email, public_key, sign_count from passkeys where id = %s", (pid,)).fetchone()
+        if not row or row[0] not in household():
+            return 401, {"error": "unknown passkey"}, []
+        try:
+            done = webauthn.verify_authentication_response(
+                credential=credential, expected_challenge=challenge, expected_rp_id=rp_id, expected_origin=origin,
+                credential_public_key=base64url_to_bytes(row[1]), credential_current_sign_count=row[2],
+                require_user_verification=True)
+        except (WebAuthnException, ValueError, KeyError, TypeError):
+            return 401, {"error": "passkey not accepted"}, []
+        sql(con, "update passkeys set sign_count = %s, ts = %s where id = %s", (done.new_sign_count, time.time(), pid))
+        return 200, {"email": row[0]}, start_session(con, row[0])
+    return 404, {"error": "not found"}, []
+
+
+def web_api(method, path, headers, body):
+    """The web app's API, which only its Pages Function reaches. Answers (status, body, extra headers)."""
+    if not from_proxy(headers):
+        return 401, {"error": "unauthorised"}, []
+    if method != "GET" and headers.get("Origin") != ENV("APP_ORIGIN", ""):
+        return 403, {"error": "wrong origin"}, []
+    route = path.removeprefix("/api/auth/")
+    try:
+        data = json.loads(body or b"{}") if method in ("POST", "PUT") else {}
+        with connect() as con:
+            if method == "POST" and route in ("enroll/options", "register", "login/options", "login/verify"):
+                if not SIGN_INS.allow(headers.get("X-Client-Ip", "")):
+                    return 429, {"error": "too many tries, wait a minute"}, []
+                return passkey(con, route, headers, data if isinstance(data, dict) else {})
+            email, token, fresh = signed_in(con, headers)
+            if not email:
+                return 401, {"error": "sign in first"}, []
+            if route == "me" and method == "GET":
+                return 200, {"email": email}, fresh
+            if route == "logout" and method == "POST":
+                sql(con, "delete from sessions where hash = %s", (digest(token),))
+                con.commit()
+                return 204, "", [cookie("", 0)]
+            if path.startswith("/api/recipes"):
+                with BOOK:
+                    code, answer = recipe_book(con, method, path.removeprefix("/api/recipes").strip("/"), data)
+                return code, answer, fresh
+            return 404, {"error": "not found"}, []
+    except ValueError as e:
+        return 400, {"error": str(e)}, []
+
+
 PAGE = """<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width">
 <title>auto-heijn</title><style>body{{font:16px system-ui;max-width:40em;margin:2em auto;padding:0 1em}}
 input{{width:100%;font:inherit}}code{{word-break:break-all}}</style>
@@ -897,6 +1179,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         self.route()
+
+    do_PUT = do_DELETE = do_POST
 
     def log_message(self, fmt, *args):
         if not self.path.startswith("/healthz"):
@@ -935,6 +1219,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(400, {"error": "no payload"})
             threading.Thread(target=on_click, args=(payload,), daemon=True).start()  # Slack waits 3 s at most
             return self.send(200, "", "text/plain")
+        if url.path.startswith(("/api/auth/", "/api/recipes")):  # the web app, which signs in with passkeys
+            code, answer, headers = web_api(self.command, url.path, self.headers, self.body())
+            return self.send(code, answer, headers=headers)
         if not self.authorised():
             if url.path.startswith("/api/"):
                 return self.send(401, {"error": "unauthorised"})
