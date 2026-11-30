@@ -332,18 +332,29 @@ class MealPlan(unittest.TestCase):
         self.assertEqual(server.get(self.con, "plan")["ts"], "P1")
 
     def test_saved_recipes_come_first_and_rotate(self):
-        server.put(self.con, "recipes", [
-            server.clean_recipe({"name": "Stew", "servings": 4, "ingredients": [{"item": "rundvlees", "amount": "500 g"}],
-                                 "steps": "Stew it."}, {"id": "a", "used": "2026-11-23"}),
-            server.clean_recipe({"name": "Soup", "servings": 2, "ingredients": [{"item": "linzen", "amount": "250 g"}],
-                                 "source": "https://example.com/soup"}, {"id": "b"})])
+        _, stew = server.recipe_book(self.con, "POST", "", {
+            "name": "Stew", "servings": 4, "ingredients": [{"item": "rundvlees", "amount": "500 g"}], "steps": "Stew it."})
+        _, soup = server.recipe_book(self.con, "POST", "", {
+            "name": "Soup", "servings": 2, "ingredients": [{"item": "linzen", "amount": "250 g"}],
+            "source": "https://example.com/soup"})
+        server.sql(self.con, "update recipes set used = '2026-11-23' where id = %s", (stew["id"],))
         self.saved = {"dinner": 1, "lunch": "9"}  # there is no recipe 9, so the lunch is the planner's own
         server.make_plan(self.con)
-        self.assertIn("Saved recipes:\n1. Soup (serves 2): 250 g linzen\n2. Stew (serves 4): 500 g rundvlees",
-                      self.prompts[0])
+        self.assertIn("Saved recipes, least recently planned first:\n"
+                      "1. Soup (serves 2, last planned never): 250 g linzen\n"
+                      "2. Stew (serves 4, last planned 2026-11-23): 500 g rundvlees", self.prompts[0])
         self.assertIn("Dinner: Chicken stir-fry (saved recipe)", self.posts[0][0])
         self.assertIn("From your saved recipes: Soup\n", self.calls[0][1]["blocks"][2]["elements"][0]["text"])
-        self.assertEqual({r["id"]: r["used"] for r in server.recipes(self.con)}, {"a": "2026-11-23", "b": "2026-12-07"})
+        self.assertEqual({r["name"]: r["used"] for r in server.recipes(self.con)},
+                         {"Stew": "2026-11-23", "Soup": "2026-12-07"})
+
+    def test_a_long_recipe_book_shrinks_instead_of_losing_recipes(self):
+        book = [{"name": f"Dish {n}", "servings": 4, "used": "", "ingredients": [
+            {"item": f"item {k}", "amount": "100 g"} for k in range(8)]} for n in range(1, 4)]
+        lines = server.recipe_lines(book, budget=200).splitlines()
+        self.assertEqual(len(lines), 3)
+        self.assertTrue(lines[0].endswith("100 g item 7"))  # the first fits in full
+        self.assertEqual(lines[2], "3. Dish 3 (serves 4, last planned never): item 0, item 1, item 2, item 3, item 4 …")
 
     def test_the_button_adds_the_ticked_products_once(self):
         server.make_plan(self.con)

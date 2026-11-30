@@ -47,6 +47,8 @@ SCHEMA = [
     " ts double precision)",
     "create table if not exists specials (id bigint, week text, ts text, label text, added integer default 0,"
     " primary key (id, week))",
+    "create table if not exists recipes (id text primary key, name text, servings integer, ingredients text,"
+    " steps text, source text, used text, ts double precision)",
     "create table if not exists passkeys (id text primary key, email text, public_key text, sign_count bigint,"
     " ts double precision)",
     "create table if not exists sessions (hash text primary key, email text, expires double precision,"
@@ -105,7 +107,6 @@ STALE = 7 * 86400  # prices and bonuses change weekly, so a pick older than this
 TICKS = {"shopping_trolley", "white_check_mark", "heavy_check_mark", "+1"}
 NUTRIENTS = {"ENER-": "energy", "PRO-": "protein", "FAT": "fat", "CHOAVL": "carbs", "SUGAR-": "sugar"}
 LOCK = threading.Lock()
-BOOK = threading.Lock()  # the recipe book's own, so a long sync holding LOCK doesn't stall the web app
 
 
 class LoggedOut(Exception):
@@ -477,9 +478,28 @@ def accepted_specials(con):
     return [row for row in rows if row[1] in ticked]
 
 
-def recipes(con):
-    """The saved recipes, as the web app last stored them."""
-    return get(con, "recipes") or []
+RECIPE = ("id", "name", "servings", "ingredients", "steps", "source", "used")
+
+
+def recipes(con, rid=None):
+    """The saved recipes, least recently planned first (never planned is ""), or the one with id rid."""
+    rows = sql(con, f"select {', '.join(RECIPE)} from recipes" + (" where id = %s" if rid else "")
+               + " order by used, ts", (rid,) if rid else ()).fetchall()
+    return [dict(zip(RECIPE, row), ingredients=json.loads(row[3])) for row in rows]
+
+
+def recipe_lines(saved, budget=8000):
+    """Every saved recipe for the plan prompt: in full while they fit the budget, then by name, main ingredients
+    and last planned week, so a long book shrinks instead of losing recipes."""
+    lines, size = [], 0
+    for n, r in enumerate(saved, 1):
+        head = f'{n}. {r["name"]} (serves {r["servings"]}, last planned {r["used"] or "never"}): '
+        line = head + ", ".join(f'{i["amount"]} {i["item"]}'.strip() for i in r["ingredients"])
+        if size + len(line) > budget or (lines and lines[-1].endswith(" …")):
+            line = head + ", ".join(i["item"] for i in r["ingredients"][:5]) + " …"
+        lines.append(line)
+        size += len(line)
+    return "\n".join(lines) or "(none)"
 
 
 def clean_recipe(data, old=None):
@@ -598,12 +618,10 @@ def make_plan(con, note=""):
         log(f"no bonus deals: {e}")
         offers = []
     prefs = "\n".join(f"- {p}" for p in preferences(con)) or "(none)"
-    saved = sorted(recipes(con), key=lambda r: r["used"])[:12]  # least recently planned first; never is ""
-    book = "\n".join(f'{n}. {r["name"]} (serves {r["servings"]}): '
-                     + ", ".join(f'{i["amount"]} {i["item"]}'.strip() for i in r["ingredients"])
-                     for n, r in enumerate(saved, 1)) or "(none)"
+    saved = recipes(con)
     answer = llm(PLAN, f'Household: {get(con, "household") or "(not given)"}\nPreferences:\n{prefs}\n'
-                       f'Saved recipes:\n{book}\nNote for this week: {note or "(none)"}\nBonus deals that week:\n'
+                       f'Saved recipes, least recently planned first:\n{recipe_lines(saved)}\n'
+                       f'Note for this week: {note or "(none)"}\nBonus deals that week:\n'
                  + ("\n".join(offers) or "(none)"))
     days, shopping = answer.get("days"), answer.get("shopping")
     if not (isinstance(days, list) and isinstance(shopping, list) and days and shopping):
@@ -650,10 +668,9 @@ def make_plan(con, note=""):
     slack(meals(days), posted["ts"])
     with LOCK:
         put(con, "plan", dict(plan, ts=posted["ts"]))
-    if picked:
-        with BOOK:  # the web app may have changed the book meanwhile, so mark the uses on a fresh copy
-            ids = {r["id"] for r in picked}
-            put(con, "recipes", [dict(r, used=monday) if r["id"] in ids else r for r in recipes(con)])
+    for r in picked:
+        sql(con, "update recipes set used = %s where id = %s", (monday, r["id"]))
+    con.commit()
 
 
 _planning = threading.Lock()
@@ -925,25 +942,33 @@ def sync(items, dry_run=False):
 
 
 def recipe_book(con, method, rid, data):
-    """List and add recipes at /api/recipes; read, change and delete one at /api/recipes/<id>."""
-    book = recipes(con)
-    old = next((r for r in book if r["id"] == rid), None) if rid else None
+    """List and add recipes at /api/recipes; read, change and delete one at /api/recipes/<id>.
+
+    One row each, so edits to different recipes from two phones never overwrite each other.
+    """
     if not rid and method == "GET":
-        return 200, book
+        return 200, recipes(con)
     if not rid and method == "POST":
         new = clean_recipe(data)
-        put(con, "recipes", book + [new])
+        sql(con, "insert into recipes values (%s, %s, %s, %s, %s, %s, %s, %s)",
+            (*[json.dumps(new[k]) if k == "ingredients" else new[k] for k in RECIPE], time.time()))
+        con.commit()
         return 201, new
+    old = (recipes(con, rid) or [None])[0] if rid else None
     if not old:
         return 404, {"error": "no such recipe"}
     if method == "GET":
         return 200, old
     if method == "PUT":
         new = clean_recipe(data, old)
-        put(con, "recipes", [new if r is old else r for r in book])
+        sql(con, "update recipes set name = %s, servings = %s, ingredients = %s, steps = %s, source = %s"
+                 " where id = %s", (new["name"], new["servings"], json.dumps(new["ingredients"]), new["steps"],
+                                    new["source"], rid))
+        con.commit()
         return 200, new
     if method == "DELETE":
-        put(con, "recipes", [r for r in book if r is not old])
+        sql(con, "delete from recipes where id = %s", (rid,))
+        con.commit()
         return 204, ""
     return 405, {"error": "method not allowed"}
 
@@ -1136,8 +1161,7 @@ def web_api(method, path, headers, body):
                 con.commit()
                 return 204, "", [cookie("", 0)]
             if path.startswith("/api/recipes"):
-                with BOOK:
-                    code, answer = recipe_book(con, method, path.removeprefix("/api/recipes").strip("/"), data)
+                code, answer = recipe_book(con, method, path.removeprefix("/api/recipes").strip("/"), data)
                 return code, answer, fresh
             return 404, {"error": "not found"}, []
     except ValueError as e:

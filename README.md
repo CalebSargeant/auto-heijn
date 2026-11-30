@@ -150,7 +150,8 @@ amounts, and steps or a link. It installs on an iPhone from Safari with Share, A
   the server checks the JWT Access adds to each of those requests.
 - Sign-in uses passkeys. Add one once at `/enroll`, which sits behind an Access login, with an email
   from `HOUSEHOLD_EMAILS`. After that the app signs in with Face ID, and a session lasts a year.
-- The recipes live in the server's database with the rest of its state.
+- Each recipe is a row in the server's database, so edits from two phones don't overwrite each other.
+  The plan sees every recipe; a long book goes to it in short form rather than cut.
 - Name ingredients the way you would search for them at AH. The plan matches them like list items.
 
 To set it up:
