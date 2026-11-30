@@ -1,3 +1,4 @@
+import datetime
 import json
 import os
 import tempfile
@@ -32,6 +33,7 @@ class Sync(unittest.TestCase):
             mock.patch.object(server, "offer_specials"),
             mock.patch.object(server, "accepted_specials", return_value=[]),
             mock.patch.object(server, "commands"),
+            mock.patch.object(server, "plan_due", return_value=False),
             mock.patch.object(server, "log"),
         ]
         for patch in patches:
@@ -93,6 +95,14 @@ class Sync(unittest.TestCase):
         complete, notes = server.sync(self.items, dry_run=True)
         self.assertEqual((complete, self.puts, self.posts), ([], [], []))
         self.assertIn("would add", notes[-1])
+
+    def test_a_weekend_sync_starts_the_meal_plan(self):
+        with mock.patch.object(server, "plan_due", return_value=True), \
+                mock.patch.object(server, "start_plan") as start:
+            server.sync(self.items, dry_run=True)
+            start.assert_not_called()
+            server.sync(self.items)
+        start.assert_called_once_with()
 
     def test_not_from_ah_items_are_left_alone(self):
         with server.connect() as con:
@@ -182,6 +192,15 @@ class Commands(unittest.TestCase):
         self.assertIn("no preference 5", answers[4])
         self.assertEqual(server.product(self.con, "pindakaas")["id"], 220739)
 
+    def test_household_and_plan(self):
+        self.assertIn("Not set", server.command(self.con, "household"))
+        self.assertEqual(server.command(self.con, "Household two adults,\n a toddler"), "two adults, a toddler")
+        self.assertEqual(server.command(self.con, "household"), "two adults, a toddler")
+        with mock.patch.object(server, "start_plan", side_effect=[True, False]) as start:
+            self.assertIn("few minutes", server.command(self.con, "plan more fish"))
+            self.assertIn("on its way", server.command(self.con, "plan"))
+        self.assertEqual(start.call_args_list, [mock.call("more fish"), mock.call("")])
+
 
 class Specials(unittest.TestCase):
     def setUp(self):
@@ -199,6 +218,7 @@ class Specials(unittest.TestCase):
                       mock.patch.object(server, "basket", side_effect=lambda token: ({}, dict(self.lines))),
                       mock.patch.object(server, "booked", return_value=""),
                       mock.patch.object(server, "add_items", side_effect=lambda token, q: self.lines.update(q)),
+                      mock.patch.object(server, "plan_due", return_value=False),
                       mock.patch.object(server, "log")):
             patch.start()
             self.addCleanup(patch.stop)
@@ -231,6 +251,155 @@ class Specials(unittest.TestCase):
         self.assertEqual(self.lines, {7: 1})
         self.assertIn(("reactions.add", {"name": "white_check_mark", "timestamp": "t2"}), self.calls)
         self.assertIn("on bonus: Hellmann's", self.posts[-1][0])
+
+
+class MealPlan(unittest.TestCase):
+    PICKS = {"kipfilet": {"id": 1, "label": "AH Kipfilet (500 g)", "sure": True},
+             "kipdijfilet": {"id": 1, "label": "AH Kipfilet (500 g)", "sure": True},
+             "magere kwark": {"id": 2, "label": "AH Magere kwark (1 kg)", "sure": True},
+             "drakenfruit": {"id": 3, "label": "AH Mango (1 st)", "sure": False}}
+
+    def setUp(self):
+        self.con = fresh_db(self)
+        self.calls, self.posts, self.prompts, self.lines, self.puts = [], [], [], {}, []
+        now = [{"id": 1, "label": "AH Kipfilet (500 g)", "price": 4.99},
+               {"id": 2, "label": "AH Magere kwark (1 kg)", "price": 2.49}]
+        for patch in (mock.patch.object(server, "WRITE", True),
+                      mock.patch.object(server, "plan_week", return_value="2026-12-07"),
+                      mock.patch.object(server, "deals", return_value=["Vlees: AH Kipfilet: 1 EURO KORTING"]),
+                      mock.patch.object(server, "product", side_effect=lambda con, name, token=None: self.PICKS[name]),
+                      mock.patch.object(server, "products_by_id", return_value=now),
+                      mock.patch.object(server, "llm", side_effect=self.llm),
+                      mock.patch.object(server, "slack_call", side_effect=self.slack_call),
+                      mock.patch.object(server, "slack", side_effect=self.post),
+                      mock.patch.object(server, "user_token", return_value="token"),
+                      mock.patch.object(server, "basket", side_effect=lambda token: ({}, dict(self.lines))),
+                      mock.patch.object(server, "booked", return_value=""),
+                      mock.patch.object(server, "add_items", side_effect=self.add_items),
+                      mock.patch.object(server, "commands"),
+                      mock.patch.object(server, "offer_specials"),
+                      mock.patch.object(server, "accepted_specials", return_value=[]),
+                      mock.patch.object(server, "plan_due", return_value=False),
+                      mock.patch.object(server, "log")):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def llm(self, system, prompt):
+        self.prompts.append(prompt)
+        if system is server.PACKS:
+            return {"packs": [2, 1, 2]}
+        return {"days": [{"day": "Monday", "breakfast": "Kwark with berries", "dinner": "Chicken stir-fry"}],
+                "shopping": [{"item": "kipfilet", "amount": "1 kg"}, {"item": "kipdijfilet", "amount": "400 g"},
+                             {"item": "magere kwark", "amount": "2 kg"}, "drakenfruit"],
+                "pantry": ["olijfolie"]}
+
+    def slack_call(self, method, body=None, query=None):
+        self.calls.append((method, body))
+        return {"ok": True, "ts": "P1"}
+
+    def post(self, text, thread=None):
+        self.posts.append((text, thread))
+
+    def add_items(self, token, quantities):
+        self.puts.append(dict(quantities))
+        for pid, qty in quantities.items():
+            self.lines[pid] = self.lines.get(pid, 0) + qty
+
+    def test_a_plan_is_posted_with_every_product_ticked(self):
+        server.put(self.con, "household", "two adults losing weight")
+        server.preferences(self.con, add="Optimel for kwark")
+        server.make_plan(self.con, "more fish")
+        for text in ("Household: two adults losing weight", "- Optimel for kwark", "Note for this week: more fish",
+                     "Vlees: AH Kipfilet: 1 EURO KORTING"):
+            self.assertIn(text, self.prompts[0])
+        self.assertIn("1. 1 kg kipfilet: AH Kipfilet (500 g)\n2. 400 g kipdijfilet", self.prompts[1])
+        method, body = self.calls[0]
+        self.assertEqual(method, "chat.postMessage")
+        boxes = body["blocks"][1]["elements"][0]
+        self.assertEqual(boxes["options"], boxes["initial_options"])
+        self.assertEqual([o["text"]["text"] for o in boxes["options"]],
+                         ["3× AH Kipfilet (500 g) €14.97", "2× AH Magere kwark (1 kg) €4.98"])
+        self.assertIn("2 products, about €19.95", body["blocks"][0]["text"]["text"])
+        self.assertIn("Check you have: olijfolie\nNot sure which AH product, so left out: drakenfruit",
+                      body["blocks"][2]["elements"][0]["text"])
+        self.assertEqual(self.posts, [("*Monday*\nBreakfast: Kwark with berries\nDinner: Chicken stir-fry", "P1")])
+        self.assertEqual(server.get(self.con, "plan")["ts"], "P1")
+
+    def test_the_button_adds_the_ticked_products_once(self):
+        server.make_plan(self.con)
+        click = {"type": "block_actions", "user": {"id": "U1"}, "container": {"message_ts": "P1"},
+                 "actions": [{"action_id": "plan_add"}], "state": {"values": {
+                     "plan-items-0": {"plan_items": {"selected_options": [{"value": "1"}]}}}}}
+        server.clicked(click)
+        server.clicked(click)
+        server.sync([])
+        self.assertEqual(self.puts, [{2: 2}])
+        self.assertIn(("chat.update", "Approved by <@U1>: 1 of 2 products, about €4.98, go to the AH basket."),
+                      [(m, (b or {}).get("text")) for m, b in self.calls])
+        self.assertEqual(self.posts[-1], ("Added to the AH basket:\n• meal plan: AH Magere kwark (1 kg) ×2", None))
+        self.assertEqual(server.get(self.con, "plan")["todo"], [])
+
+    def test_a_group_slack_sends_no_state_for_stays_ticked(self):
+        selected = {"values": {"plan-items-0": {"plan_items": {"selected_options": [{"value": "3"}]}}}}
+        self.assertEqual(server.ticked({"lines": list(range(12))}, selected), [3, 10, 11])
+
+    def test_an_old_plans_button_only_says_so(self):
+        server.make_plan(self.con)
+        server.clicked({"container": {"message_ts": "OLD"}, "actions": [{"action_id": "plan_add"}]})
+        self.assertEqual((self.calls[-1][0], self.calls[-1][1]["ts"]), ("chat.update", "OLD"))
+        self.assertIn("replaced", self.calls[-1][1]["text"])
+        self.assertEqual(self.puts, [])
+
+    def test_one_plan_at_a_time_and_a_failure_is_told(self):
+        go = threading.Event()
+
+        def fail(con, note):
+            go.wait(2)
+            raise ValueError("the LLM sent no plan")
+
+        with mock.patch.object(server, "make_plan", side_effect=fail):
+            self.assertTrue(server.start_plan())
+            self.assertFalse(server.start_plan())
+            go.set()
+            self.assertTrue(server._planning.acquire(timeout=2))
+            server._planning.release()
+        self.assertIn("the LLM sent no plan", self.posts[-1][0])
+
+
+class PlanTiming(unittest.TestCase):
+    def test_weekend_plans_are_for_next_week_once(self):
+        con = fresh_db(self)
+        self.assertEqual(server.plan_week(datetime.date(2026, 12, 2)), "2026-11-30")
+        self.assertEqual(server.plan_week(datetime.date(2026, 12, 4)), "2026-12-07")  # AH shows next week's bonus
+        saturday = datetime.datetime(2026, 12, 5, 10)
+        self.assertFalse(server.plan_due(con, saturday.replace(hour=8)))
+        self.assertTrue(server.plan_due(con, saturday))
+        server.put(con, "plan:tried", "2026-12-07")
+        self.assertFalse(server.plan_due(con, saturday + datetime.timedelta(days=1)))
+        self.assertFalse(server.plan_due(con, datetime.datetime(2026, 12, 9, 10)))
+
+    def test_deals_come_from_the_bonus_pages_for_that_week(self):
+        def section(url, name, kind="NATIONAL"):
+            return {"url": url, "description": name, "bonusType": kind}
+
+        meta = {"periods": [
+            {"bonusStartDate": "2026-11-30", "bonusEndDate": "2026-12-06", "tabs": []},
+            {"bonusStartDate": "2026-12-07", "bonusEndDate": "2026-12-13", "tabs": [{"urlMetadataList": [
+                section("s?c=Vlees", "Vlees"), section("s?c=Kaas", "Kaas"), section("s?c=Etos", "Etos", "ETOS")]}]}]}
+        entries = [{"bonusGroup": {"segmentDescription": "AH Kipdijfilet", "discountDescription": "1 EURO KORTING"}},
+                   {"product": {"title": "AH Rundergehakt 500 gram", "bonusMechanism": "VOOR 4.49",
+                                "currentPrice": 4.49}}]
+
+        def fake_ah(path, body=None, token=None, method=None):
+            if path.endswith("Kaas"):
+                raise urllib.error.HTTPError(path, 404, "gone", {}, None)
+            self.assertNotIn("Etos", path)
+            return meta if path.endswith("metadata") else {"bonusGroupOrProducts": entries}
+
+        with mock.patch.object(server, "ah", side_effect=fake_ah), \
+                mock.patch.object(server, "anon_token", return_value="anon"), mock.patch.object(server, "log"):
+            self.assertEqual(server.deals("2026-12-07"), ["Vlees: AH Kipdijfilet: 1 EURO KORTING",
+                                                          "Vlees: AH Rundergehakt 500 gram: VOOR 4.49 (€4.49)"])
 
 
 class Tokens(unittest.TestCase):
