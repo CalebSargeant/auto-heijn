@@ -504,21 +504,23 @@ def cost(lines):
 def plan_blocks(plan):
     """The plan's Slack post: every product as a ticked box, and the buttons."""
     lines = plan["lines"]
+    guesses = " Products marked ? are best guesses." if any(line.get("guess") for line in lines) else ""
     head = (f'*Meal plan for the week of {plan["monday"]}*: {len(lines)} products, about €{cost(lines):.2f} at '
             "today's prices. Untick what you already have, then add the rest to the AH basket. "
-            "The meals are in the thread.")
+            f"The meals are in the thread.{guesses}")
     blocks = [{"type": "section", "text": {"type": "mrkdwn", "text": head}}]
     options = []
     for n, line in enumerate(lines):
         price = f' €{line["price"] * line["qty"]:.2f}' if line.get("price") else ""
-        text = f'{line["qty"]}× {line["label"]}'[:75 - len(price)] + price  # Slack allows 75 characters
+        end = ("?" if line.get("guess") else "") + price
+        text = f'{line["qty"]}× {line["label"]}'[:75 - len(end)] + end  # Slack allows 75 characters
         options.append({"text": {"type": "plain_text", "text": text}, "value": str(n)})
     for n in range(0, len(options), 10):  # at most 10 boxes in a group
         group = options[n:n + 10]
         blocks.append({"type": "actions", "block_id": f"plan-items-{n // 10}", "elements": [
             {"type": "checkboxes", "action_id": "plan_items", "options": group, "initial_options": group}]})
     notes = ([f'Check you have: {", ".join(plan["pantry"])}'] if plan["pantry"] else []) + (
-        [f'Not sure which AH product, so left out: {", ".join(plan["missing"])}'] if plan["missing"] else [])
+        [f'No AH product found, so left out: {", ".join(plan["missing"])}'] if plan["missing"] else [])
     if notes:
         blocks.append({"type": "context", "elements": [{"type": "mrkdwn", "text": "\n".join(notes)[:3000]}]})
     blocks.append({"type": "actions", "block_id": "plan-buttons", "elements": [
@@ -563,7 +565,7 @@ def make_plan(con, note=""):
         except (OSError, ValueError, KeyError) as e:
             log(f"matching {item!r} for the meal plan failed: {e}")
             pick = {"id": None}
-        if pick["id"] and pick.get("sure"):
+        if pick["id"]:  # an unsure pick stays in as a marked guess, since someone ticks every box first
             found.append((item, amount, pick))
         elif item:
             missing.append(item)
@@ -578,8 +580,9 @@ def make_plan(con, note=""):
             qty = 1
         now = current.get(pick["id"]) or {}
         line = lines.setdefault(pick["id"], {"id": pick["id"], "label": now.get("label") or pick["label"],
-                                             "price": now.get("price"), "qty": 0})
+                                             "price": now.get("price"), "qty": 0, "guess": True})
         line["qty"] += qty
+        line["guess"] = line["guess"] and not pick.get("sure")
     plan = {"monday": monday, "days": days, "lines": list(lines.values()), "missing": missing,
             "pantry": [str(p) for p in answer.get("pantry") or []]}
     posted = slack_call("chat.postMessage", {"text": f"Meal plan for the week of {monday}",

@@ -124,7 +124,8 @@ dinner and snacks for each day, built around next week's AH bonus deals, which A
 - The post lists the products the plan needs, each with a ticked box, the number of packs and the price.
   Untick what you already have and press **Add to AH basket**. The meals are in a thread under the post.
 - Each ingredient is matched like a list item (see How it picks), so preferences and `map` apply. Pantry
-  staples such as oil and spices are left out and named, and so are ingredients it isn't sure of.
+  staples such as oil and spices are left out and named. An ingredient it isn't sure of gets its best
+  guess, marked `?`, and one it can't find at all is named.
 - The products go into the basket with the same checks as the list: nothing while an order is open or a
   delivery is booked, and nothing while `AH_WRITE` is off.
 - The plan follows what `household` says about the people, their goals and how much they want to cook.
