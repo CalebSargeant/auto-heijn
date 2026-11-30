@@ -259,7 +259,8 @@ class MealPlan(unittest.TestCase):
     PICKS = {"kipfilet": {"id": 1, "label": "AH Kipfilet (500 g)", "sure": True},
              "kipdijfilet": {"id": 1, "label": "AH Kipfilet (500 g)", "sure": True},
              "magere kwark": {"id": 2, "label": "AH Magere kwark (1 kg)", "sure": True},
-             "drakenfruit": {"id": 3, "label": "AH Mango (1 st)", "sure": False}}
+             "drakenfruit": {"id": 3, "label": "AH Mango (1 st)", "sure": False},
+             "zeekraal": {"id": None, "label": "no match", "sure": False}}
 
     def setUp(self):
         self.con = fresh_db(self)
@@ -292,7 +293,7 @@ class MealPlan(unittest.TestCase):
             return {"packs": [2, 1, 2]}
         return {"days": [{"day": "Monday", "breakfast": "Kwark with berries", "dinner": "Chicken stir-fry"}],
                 "shopping": [{"item": "kipfilet", "amount": "1 kg"}, {"item": "kipdijfilet", "amount": "400 g"},
-                             {"item": "magere kwark", "amount": "2 kg"}, "drakenfruit"],
+                             {"item": "magere kwark", "amount": "2 kg"}, "drakenfruit", "zeekraal"],
                 "pantry": ["olijfolie"]}
 
     def slack_call(self, method, body=None, query=None):
@@ -320,9 +321,11 @@ class MealPlan(unittest.TestCase):
         boxes = body["blocks"][1]["elements"][0]
         self.assertEqual(boxes["options"], boxes["initial_options"])
         self.assertEqual([o["text"]["text"] for o in boxes["options"]],
-                         ["3× AH Kipfilet (500 g) €14.97", "2× AH Magere kwark (1 kg) €4.98"])
-        self.assertIn("2 products, about €19.95", body["blocks"][0]["text"]["text"])
-        self.assertIn("Check you have: olijfolie\nNot sure which AH product, so left out: drakenfruit",
+                         ["3× AH Kipfilet (500 g) €14.97", "2× AH Magere kwark (1 kg) €4.98",
+                          "1× AH Mango (1 st)?"])
+        self.assertIn("3 products, about €19.95", body["blocks"][0]["text"]["text"])
+        self.assertIn("marked ? are best guesses", body["blocks"][0]["text"]["text"])
+        self.assertIn("Check you have: olijfolie\nNo AH product found, so left out: zeekraal",
                       body["blocks"][2]["elements"][0]["text"])
         self.assertEqual(self.posts, [("*Monday*\nBreakfast: Kwark with berries\nDinner: Chicken stir-fry", "P1")])
         self.assertEqual(server.get(self.con, "plan")["ts"], "P1")
@@ -336,7 +339,7 @@ class MealPlan(unittest.TestCase):
         server.clicked(click)
         server.sync([])
         self.assertEqual(self.puts, [{2: 2}])
-        self.assertIn(("chat.update", "Approved by <@U1>: 1 of 2 products, about €4.98, go to the AH basket."),
+        self.assertIn(("chat.update", "Approved by <@U1>: 1 of 3 products, about €4.98, go to the AH basket."),
                       [(m, (b or {}).get("text")) for m, b in self.calls])
         self.assertEqual(self.posts[-1], ("Added to the AH basket:\n• meal plan: AH Magere kwark (1 kg) ×2", None))
         self.assertEqual(server.get(self.con, "plan")["todo"], [])
