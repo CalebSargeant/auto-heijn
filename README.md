@@ -35,7 +35,7 @@ docker run -p 8080:8080 -e BRIDGE_TOKEN=... -e DATABASE_URL=... ghcr.io/calebsar
 | `PUBLIC_URL` | The server's address, used in Slack messages. |
 | `LLM_URL`, `LLM_MODEL`, `LLM_API_KEY` | An OpenAI-compatible chat endpoint (`/v1/chat/completions`). |
 | `SLACK_BOT_TOKEN`, `SLACK_CHANNEL` | Where it posts. The bot needs `chat:write`, `reactions:write` and `channels:history` (`groups:history` for a private channel), and must be in the channel. |
-| `SLACK_APP_TOKEN` | An app-level token (`xapp-...`) with `connections:write`, for the meal plan buttons. Turn on Socket Mode and Interactivity in the Slack app's settings. Socket Mode means Slack never has to reach the server. |
+| `SLACK_SIGNING_SECRET` | The Slack app's signing secret, for the meal plan buttons. Slack sends each click to `/slack/interactions`, the app's Interactivity Request URL, so Slack must be able to reach that path. When another service holds the app's Socket Mode connection, it can pass the clicks on to that path instead, signed the same way. |
 | `PORT` | Default `8080`. |
 
 Run it where AH sees a home internet connection. AH's bot protection is stricter with datacenter
