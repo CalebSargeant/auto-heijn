@@ -526,6 +526,15 @@ class Http(unittest.TestCase):
             urllib.request.urlopen(req, timeout=5)
         self.assertEqual(caught.exception.code, 401)
 
+    def test_every_route_the_web_app_uses_reaches_the_web_api(self):
+        paths = ["/api/auth/login/options", "/api/recipes", "/api/recipes/7", "/api/health", "/api/health/weigh-in",
+                 "/api/plan"]
+        with mock.patch.object(server, "web_api", return_value=(200, {"web": True}, [])) as web_api:
+            for path in paths:
+                with urllib.request.urlopen(self.url.replace("/api/sync", path), timeout=5) as resp:
+                    self.assertEqual(json.load(resp), {"web": True}, path)
+        self.assertEqual([c.args[1] for c in web_api.call_args_list], paths)
+
     def test_slack_clicks_need_slacks_signature(self):
         payload = {"actions": [{"action_id": "plan_add"}]}
         body = urllib.parse.urlencode({"payload": json.dumps(payload)}).encode()

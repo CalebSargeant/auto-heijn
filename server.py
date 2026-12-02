@@ -1363,7 +1363,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(400, {"error": "no payload"})
             threading.Thread(target=on_click, args=(payload,), daemon=True).start()  # Slack waits 3 s at most
             return self.send(200, "", "text/plain")
-        if url.path.startswith(("/api/auth/", "/api/recipes", "/api/health")):  # the web app and its Shortcut
+        if url.path.startswith(("/api/auth/", "/api/recipes", "/api/health", "/api/plan")):  # the web app and its Shortcut
             code, answer, headers = web_api(self.command, url.path, self.headers, self.body())
             return self.send(code, answer, headers=headers)
         if not self.authorised():
