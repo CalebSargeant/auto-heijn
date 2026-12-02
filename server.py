@@ -540,9 +540,10 @@ def plan_week(today=None):
 
 
 def plan_due(con, now=None):
-    """A meal plan goes out once a weekend, from Saturday 09:00."""
+    """A meal plan goes out once a weekend, from Saturday 09:00, unless kv plan:auto is "off"."""
     now = now or datetime.datetime.now()
-    return now.weekday() >= 5 and now.hour >= 9 and get(con, "plan:tried") != plan_week(now.date())
+    return (now.weekday() >= 5 and now.hour >= 9 and get(con, "plan:tried") != plan_week(now.date())
+            and get(con, "plan:auto") != "off")
 
 
 def deals(monday):

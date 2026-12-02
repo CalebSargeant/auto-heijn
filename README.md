@@ -133,6 +133,8 @@ dinner and snacks for each day, built around next week's AH bonus deals, which A
   guess, marked `?`, and one it can't find at all is named.
 - The products go into the basket with the same checks as the list: nothing while an order is open or a
   delivery is booked, and nothing while `AH_WRITE` is off.
+- To stop the Saturday plan, for example when the week's list is posted another way, set the kv key
+  `plan:auto` to `"off"`. `plan` still makes one when asked.
 - The plan follows what `household` says about the people, their goals and how much they want to cook.
 - Saved recipes from the web app come first: the plan uses the ones it planned longest ago for the meals
   they suit, scaled to the household, and fills the rest of the week as before. The post names them, and

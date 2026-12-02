@@ -408,6 +408,10 @@ class PlanTiming(unittest.TestCase):
         server.put(con, "plan:tried", "2026-12-07")
         self.assertFalse(server.plan_due(con, saturday + datetime.timedelta(days=1)))
         self.assertFalse(server.plan_due(con, datetime.datetime(2026, 12, 9, 10)))
+        server.put(con, "plan:auto", "off")
+        self.assertFalse(server.plan_due(con, saturday + datetime.timedelta(days=7)))
+        server.put(con, "plan:auto", None)
+        self.assertTrue(server.plan_due(con, saturday + datetime.timedelta(days=7)))
 
     def test_deals_come_from_the_bonus_pages_for_that_week(self):
         def section(url, name, kind="NATIONAL"):
