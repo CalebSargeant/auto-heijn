@@ -167,6 +167,28 @@ To set it up:
 
 The icons are drawn from `web/public/icons/icon.svg` and `icon-full.svg`; replace the PNGs to change them.
 
+## Weigh-ins
+
+Each adult's scale app writes to Apple Health. A Shortcut on their iPhone sends the newest weigh-in to
+`POST /api/health/weigh-in` on the web app's host, so the meal plan can size food from real weights. Health
+data can't be read while a phone is locked, so the Shortcut runs when the scale app is closed, right after
+weighing.
+
+1. In the web app, open **Weigh-ins from Apple Health**, enter your first name and press **Make a token**. Copy it.
+2. In Shortcuts, make a shortcut called "Send weigh-in":
+   - **Find Health Samples** where Type is Weight, sorted by Start Date, Latest First, limit 1.
+   - **Get Details of Health Sample**: Value. Add two more for Unit and Start Date.
+   - **Format Date** on the Start Date: ISO 8601, with time.
+   - Optionally **Find Health Samples** where Type is Body Fat Percentage, latest one, and get its Value.
+   - **Get Contents of URL**: `https://<web app host>/api/health/weigh-in`, method POST, header
+     `Authorization: Bearer <your token>`, request body JSON with `kg` (the Value), `unit` (the Unit),
+     `at` (the formatted date) and, if you added it, `fat`.
+3. Run it once by hand and allow Health access and the connection.
+4. In Automation, add one for when the scale's app **Is Closed**, set to **Run Immediately**, running "Send weigh-in".
+
+Weights land in the `weights` table, one row per person and moment. The page shows each person's latest
+weigh-in and the change since the one before. Making a new token retires the old one.
+
 ## Run by hand
 
 ```sh

@@ -197,3 +197,12 @@ fieldset p {
   flex-wrap: wrap;
   gap: 0.5rem;
 }
+
+.token {
+  display: block;
+  word-break: break-all;
+  font-size: 0.95rem;
+  padding: 0.5rem;
+  border-radius: 6px;
+  background: rgba(127, 127, 127, 0.15);
+}

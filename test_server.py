@@ -589,6 +589,35 @@ class WebApp(unittest.TestCase):
         with mock.patch.dict(os.environ, {"HOUSEHOLD_EMAILS": "b@example.com"}):  # left the household
             self.assertEqual(self.call("GET", "/api/recipes", cookie=cookie)[0], 401)
 
+    def test_a_phone_shortcut_sends_weigh_ins_with_its_token(self):
+        cookie = self.session(server.start_session(self.con, "a@example.com"))
+        self.assertEqual(self.call("POST", "/api/health/token", {"person": "Sam"})[0], 401)  # needs a session
+        code, made, _ = self.call("POST", "/api/health/token", {"person": " Sam "}, cookie=cookie)
+        self.assertEqual((code, made["person"]), (200, "Sam"))
+        when = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=1)).replace(microsecond=0)
+        at = when.astimezone(datetime.timezone(datetime.timedelta(hours=1))).isoformat()
+
+        def weigh(body, token=made["token"], **more):  # a Shortcut sends no Origin
+            return self.call("POST", "/api/health/weigh-in", body, origin="", Authorization=f"Bearer {token}", **more)
+        self.assertEqual(weigh({"kg": 110.4, "at": at}, token="wrong")[0], 401)
+        self.assertEqual(weigh({"kg": 110.4, "at": at}, proxy="forged")[0], 401)  # only through the Function
+        self.assertEqual(weigh({"kg": 110.4, "at": at, "fat": 31.5})[:2], (200, {"saved": True}))
+        self.assertEqual(server.sql(self.con, "select fat from weights").fetchone(), (31.5,))
+        self.assertEqual(weigh({"kg": 110.4, "at": at, "fat": 0.302})[0], 200)  # a fraction, as Health may store it
+        self.assertEqual(server.sql(self.con, "select fat from weights").fetchone(), (30.2,))
+        self.assertEqual(weigh({"kg": "243.4", "unit": "lb", "at": at, "fat": "n/a"})[0], 200)  # replaced; fat dropped
+        for bad in ({"kg": "heavy", "at": at}, {"kg": 5, "at": at}, {"kg": 110, "at": at[:19]},
+                    {"kg": 110, "at": "1999-01-01T00:00:00+00:00"}, {"kg": 110}, ["kg", 110]):
+            self.assertEqual(weigh(bad)[0], 400, bad)
+        self.assertEqual(server.sql(self.con, "select person, kg, fat from weights").fetchall(), [("Sam", 110.4, None)])
+        earlier = (when - datetime.timedelta(days=7)).isoformat()
+        self.assertEqual(weigh({"kg": 111.2, "at": earlier, "fat": 32})[0], 200)  # a week before, sent late
+        code, status, _ = self.call("GET", "/api/health", cookie=cookie)
+        self.assertEqual(status, {"people": [{"person": "Sam", "last": when.isoformat(), "kg": 110.4, "fat": None,
+                                              "previous_kg": 111.2}]})
+        self.call("POST", "/api/health/token", {"person": "Sam"}, cookie=cookie)
+        self.assertEqual(weigh({"kg": 110, "at": at})[0], 401)  # a new token retires the old one
+
     def test_enrol_then_sign_in_with_the_passkey(self):
         self.assertEqual(self.call("POST", "/api/auth/enroll/options", X_Viewer_Assertion="viewer-jwt")[0], 401)
         self.viewer = {"email": "c@example.com"}

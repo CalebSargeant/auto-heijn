@@ -53,6 +53,9 @@ SCHEMA = [
     " ts double precision)",
     "create table if not exists sessions (hash text primary key, email text, expires double precision,"
     " used double precision)",
+    "create table if not exists weights (person text, at double precision, kg double precision, fat double precision,"
+    " source text, ts double precision, primary key (person, at))",
+    "create table if not exists health_tokens (hash text primary key, person text, created double precision)",
     "create table if not exists challenges (id text primary key, challenge text, email text,"
     " expires double precision)",
 ]
@@ -1021,6 +1024,7 @@ class Limit:
 
 
 SIGN_INS = Limit(10)
+WEIGH_INS = Limit(30)
 
 
 def digest(token):
@@ -1137,10 +1141,84 @@ def passkey(con, route, headers, data):
     return 404, {"error": "not found"}, []
 
 
+def measure(value, low, high, what):
+    try:
+        n = float(value)
+    except (TypeError, ValueError):
+        raise ValueError(f"{what} isn't a number") from None
+    if not low <= n <= high:
+        raise ValueError(f"{what} {n:g} is out of range")
+    return n
+
+
+def weigh_in(headers, body):
+    """A weigh-in a phone Shortcut sends from Apple Health. Bearer token, no cookie, so no origin check."""
+    if not WEIGH_INS.allow(headers.get("X-Client-Ip", "")):
+        return 429, {"error": "too many weigh-ins, wait a minute"}, []
+    auth = headers.get("Authorization", "")
+    token = auth[7:].strip() if auth.startswith("Bearer ") else ""
+    try:
+        data = json.loads(body or b"{}")
+        if not isinstance(data, dict):
+            raise ValueError("send a JSON object")
+        with connect() as con:
+            row = sql(con, "select person from health_tokens where hash = %s", (digest(token),)).fetchone()
+            if not (token and row):
+                return 401, {"error": "unknown token"}, []
+            kg = measure(data.get("kg"), 1, 800, "weight")
+            if str(data.get("unit") or "kg").strip().lower() in ("lb", "lbs", "pound", "pounds"):
+                kg *= 0.45359237
+            kg = measure(kg, 20, 350, "weight")
+            try:  # Apple Health may give body fat as a fraction; a bad one never costs the weight
+                fat = float(data.get("fat"))
+                fat = round(fat * 100 if 0 < fat < 1 else fat, 1)
+                fat = fat if 2 <= fat <= 75 else None
+            except (TypeError, ValueError):
+                fat = None
+            when = datetime.datetime.fromisoformat(str(data.get("at") or "").strip().replace(" ", "T"))
+            if when.tzinfo is None:
+                raise ValueError("the time needs a time zone")
+            at = when.timestamp()
+            if not time.time() - 400 * 86400 <= at <= time.time() + 86400:
+                raise ValueError("the time is out of range")
+            sql(con, "insert into weights values (%s, %s, %s, %s, %s, %s) on conflict (person, at) do update set"
+                     " kg = excluded.kg, fat = excluded.fat, ts = excluded.ts",
+                (row[0], at, round(kg, 2), fat, "apple health", time.time()))
+            con.commit()
+    except ValueError as e:
+        return 400, {"error": str(e)}, []
+    return 200, {"saved": True}, []
+
+
+def health(con, method, route, data):
+    """Personal tokens for the weigh-in Shortcut, and each person's latest weigh-in with the one before."""
+    if route == "" and method == "GET":
+        people = {p: [] for (p,) in sql(con, "select person from health_tokens order by person").fetchall()}
+        for person, at, kg, fat in sql(con, "select person, at, kg, fat from weights order by at desc").fetchall():
+            if len(people.setdefault(person, [])) < 2:
+                people[person].append((at, kg, fat))
+        return 200, {"people": [{
+            "person": p, "last": datetime.datetime.fromtimestamp(w[0][0], datetime.timezone.utc).isoformat() if w else None,
+            "kg": w[0][1] if w else None, "fat": w[0][2] if w else None,
+            "previous_kg": w[1][1] if len(w) > 1 else None} for p, w in people.items()]}
+    if route == "token" and method == "POST":
+        person = " ".join(str(data.get("person") or "").split())[:40]
+        if not person:
+            raise ValueError("say whose phone this is")
+        token = secrets.token_urlsafe(24)
+        sql(con, "delete from health_tokens where person = %s", (person,))
+        sql(con, "insert into health_tokens values (%s, %s, %s)", (digest(token), person, time.time()))
+        con.commit()
+        return 200, {"person": person, "token": token}
+    return 404, {"error": "not found"}
+
+
 def web_api(method, path, headers, body):
     """The web app's API, which only its Pages Function reaches. Answers (status, body, extra headers)."""
     if not from_proxy(headers):
         return 401, {"error": "unauthorised"}, []
+    if path == "/api/health/weigh-in" and method == "POST":
+        return weigh_in(headers, body)
     if method != "GET" and headers.get("Origin") != ENV("APP_ORIGIN", ""):
         return 403, {"error": "wrong origin"}, []
     route = path.removeprefix("/api/auth/")
@@ -1162,6 +1240,9 @@ def web_api(method, path, headers, body):
                 return 204, "", [cookie("", 0)]
             if path.startswith("/api/recipes"):
                 code, answer = recipe_book(con, method, path.removeprefix("/api/recipes").strip("/"), data)
+                return code, answer, fresh
+            if path.startswith("/api/health"):
+                code, answer = health(con, method, path.removeprefix("/api/health").strip("/"), data)
                 return code, answer, fresh
             return 404, {"error": "not found"}, []
     except ValueError as e:
@@ -1243,7 +1324,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(400, {"error": "no payload"})
             threading.Thread(target=on_click, args=(payload,), daemon=True).start()  # Slack waits 3 s at most
             return self.send(200, "", "text/plain")
-        if url.path.startswith(("/api/auth/", "/api/recipes")):  # the web app, which signs in with passkeys
+        if url.path.startswith(("/api/auth/", "/api/recipes", "/api/health")):  # the web app and its Shortcut
             code, answer, headers = web_api(self.command, url.path, self.headers, self.body())
             return self.send(code, answer, headers=headers)
         if not self.authorised():
