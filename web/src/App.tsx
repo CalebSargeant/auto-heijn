@@ -85,6 +85,7 @@ function SignIn({ error, onSignedIn }: { error: string; onSignedIn: (email: stri
 function Book({ onSignedOut }: { onSignedOut: () => void }) {
   const [recipes, setRecipes] = useState<Recipe[] | null>(null);
   const [editing, setEditing] = useState<Draft | null>(null);
+  const [weighIns, setWeighIns] = useState(false);
   const [error, setError] = useState("");
 
   function fail(e: unknown) {
@@ -105,6 +106,7 @@ function Book({ onSignedOut }: { onSignedOut: () => void }) {
     call("POST", "/api/auth/logout").then(onSignedOut, fail);
   }
 
+  if (weighIns) return <WeighIns onBack={() => setWeighIns(false)} onFail={fail} />;
   if (editing) {
     return (
       <Editor
@@ -148,6 +150,9 @@ function Book({ onSignedOut }: { onSignedOut: () => void }) {
           ))}
         </ul>
       )}
+      <button className="link" type="button" onClick={() => setWeighIns(true)}>
+        Weigh-ins from Apple Health
+      </button>
       <button className="link" type="button" onClick={signOut}>
         Sign out
       </button>
@@ -285,6 +290,96 @@ function Editor({
             </button>
           )}
         </div>
+      </form>
+    </main>
+  );
+}
+
+interface HealthStatus {
+  people: { person: string; last: string | null }[];
+}
+
+function WeighIns({ onBack, onFail }: { onBack: () => void; onFail: (e: unknown) => void }) {
+  const [status, setStatus] = useState<HealthStatus | null>(null);
+  const [person, setPerson] = useState("");
+  const [made, setMade] = useState<{ person: string; token: string } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [copied, setCopied] = useState(false);
+
+  function load() {
+    call<HealthStatus>("GET", "/api/health").then(setStatus, onFail);
+  }
+
+  useEffect(load, []);
+
+  function make(event: FormEvent) {
+    event.preventDefault();
+    setBusy(true);
+    call<{ person: string; token: string }>("POST", "/api/health/token", { person: person.trim() })
+      .then((got) => {
+        setMade(got);
+        setCopied(false);
+        load();
+      }, onFail)
+      .finally(() => setBusy(false));
+  }
+
+  function copy() {
+    if (made) navigator.clipboard.writeText(made.token).then(() => setCopied(true), () => setCopied(false));
+  }
+
+  return (
+    <main className="page">
+      <form onSubmit={make}>
+        <header className="bar">
+          <h1>Weigh-ins</h1>
+          <button type="button" onClick={onBack}>
+            Back
+          </button>
+        </header>
+        <p className="muted">
+          Your scale's app saves each weigh-in to Apple Health. A Shortcut on your phone sends the newest one here when
+          you close the scale's app, and the meal plan sizes your food from it. This page only shows when a weigh-in
+          arrived, never the weight.
+        </p>
+        {status === null ? (
+          <p className="muted">Loading...</p>
+        ) : (
+          <ul className="list">
+            {status.people.map((p) => (
+              <li key={p.person}>
+                <span className="name">{p.person}</span>{" "}
+                <span className="muted">
+                  {p.last ? `last weigh-in ${new Date(p.last).toLocaleString()}` : "no weigh-in yet"}
+                </span>
+              </li>
+            ))}
+          </ul>
+        )}
+        <label>
+          Whose phone is this?
+          <input required maxLength={40} placeholder="First name" value={person} onChange={(e) => setPerson(e.target.value)} />
+        </label>
+        <div className="actions">
+          <button className="primary" type="submit" disabled={busy || !person.trim()}>
+            Make a token
+          </button>
+        </div>
+        {made && (
+          <>
+            <p>
+              The token for {made.person} shows only now. Making a new one stops this one working.
+            </p>
+            <p>
+              <code className="token">{made.token}</code>
+            </p>
+            <div className="actions">
+              <button type="button" onClick={copy}>
+                {copied ? "Copied" : "Copy token"}
+              </button>
+            </div>
+          </>
+        )}
       </form>
     </main>
   );

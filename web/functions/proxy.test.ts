@@ -35,7 +35,7 @@ describe("API proxy", () => {
   it("refuses any other hostname and any route the web app doesn't use", async () => {
     const upstream = stubUpstream();
     for (const [path, host] of [["/api/recipes", "auto-heijn.pages.dev"], ["/api/sync", "app.test"],
-                                ["/api/recipesx", "app.test"]] as const) {
+                                ["/api/recipesx", "app.test"], ["/api/healthz", "app.test"]] as const) {
       expect((await onRequest({ request: request(path, {}, host), env })).status).toBe(404);
     }
     expect(upstream).not.toHaveBeenCalled();
@@ -78,6 +78,15 @@ describe("API proxy", () => {
     const { headers } = sent(upstream);
     expect(headers.get("cookie")).toBe("__Host-ah_session=abc");
     expect(headers.get("x-viewer-assertion")).toBe("jwt-from-cookie");
+  });
+
+  it("passes the Shortcut's token to the weigh-in route only", async () => {
+    let upstream = stubUpstream();
+    await onRequest({ request: request("/api/health/weigh-in", { authorization: "Bearer t0k" }), env });
+    expect(sent(upstream).headers.get("authorization")).toBe("Bearer t0k");
+    upstream = stubUpstream();
+    await onRequest({ request: request("/api/health/token", { authorization: "Bearer t0k" }), env });
+    expect(sent(upstream).headers.get("authorization")).toBeNull();
   });
 
   it("maps an upstream redirect to 502", async () => {
