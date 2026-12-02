@@ -56,6 +56,8 @@ SCHEMA = [
     "create table if not exists weights (person text, at double precision, kg double precision, fat double precision,"
     " source text, ts double precision, primary key (person, at))",
     "create table if not exists health_tokens (hash text primary key, person text, created double precision)",
+    "create table if not exists health (person text, at double precision, kind text, value double precision,"
+    " primary key (person, at, kind))",
     "create table if not exists challenges (id text primary key, challenge text, email text,"
     " expires double precision)",
 ]
@@ -1151,6 +1153,15 @@ def measure(value, low, high, what):
     return n
 
 
+def extra(value, unit, low, high, scale):
+    """An optional reading from Health in its own unit, or None when it is missing or doesn't make sense."""
+    try:
+        n = float(value) * scale.get(str(unit or "").strip().lower(), 1)
+    except (TypeError, ValueError):
+        return None
+    return round(n, 1) if low <= n <= high else None
+
+
 def weigh_in(headers, body):
     """A weigh-in a phone Shortcut sends from Apple Health. Bearer token, no cookie, so no origin check."""
     if not WEIGH_INS.allow(headers.get("X-Client-Ip", "")):
@@ -1184,6 +1195,17 @@ def weigh_in(headers, body):
             sql(con, "insert into weights values (%s, %s, %s, %s, %s, %s) on conflict (person, at) do update set"
                      " kg = excluded.kg, fat = excluded.fat, ts = excluded.ts",
                 (row[0], at, round(kg, 2), fat, "apple health", time.time()))
+            # Optional extras: the past 7 days' steps, height and waist. A bad one is dropped, never the weight.
+            extras = {"steps_day": extra(data.get("steps_7d"), None, 0, 700_000, {}),
+                      "height_cm": extra(data.get("height"), data.get("height_unit"), 100, 230,
+                                         {"m": 100, "in": 2.54, "ft": 30.48}),
+                      "waist_cm": extra(data.get("waist"), data.get("waist_unit"), 40, 200, {"m": 100, "in": 2.54})}
+            if extras["steps_day"] is not None:
+                extras["steps_day"] = round(extras["steps_day"] / 7)
+            for kind, value in extras.items():
+                if value is not None:
+                    sql(con, "insert into health values (%s, %s, %s, %s) on conflict (person, at, kind) do update set"
+                             " value = excluded.value", (row[0], at, kind, value))
             con.commit()
     except ValueError as e:
         return 400, {"error": str(e)}, []
@@ -1191,16 +1213,22 @@ def weigh_in(headers, body):
 
 
 def health(con, method, route, data):
-    """Personal tokens for the weigh-in Shortcut, and each person's latest weigh-in with the one before."""
+    """Personal tokens for the weigh-in Shortcut, and each person's latest weigh-in with the one before, their
+    latest daily steps, height and waist."""
     if route == "" and method == "GET":
         people = {p: [] for (p,) in sql(con, "select person from health_tokens order by person").fetchall()}
         for person, at, kg, fat in sql(con, "select person, at, kg, fat from weights order by at desc").fetchall():
             if len(people.setdefault(person, [])) < 2:
                 people[person].append((at, kg, fat))
+        latest = {}
+        for person, kind, value in sql(con, "select person, kind, value from health order by at").fetchall():
+            latest.setdefault(person, {})[kind] = value
         return 200, {"people": [{
             "person": p, "last": datetime.datetime.fromtimestamp(w[0][0], datetime.timezone.utc).isoformat() if w else None,
             "kg": w[0][1] if w else None, "fat": w[0][2] if w else None,
-            "previous_kg": w[1][1] if len(w) > 1 else None} for p, w in people.items()]}
+            "previous_kg": w[1][1] if len(w) > 1 else None,
+            "steps": latest.get(p, {}).get("steps_day"), "height_cm": latest.get(p, {}).get("height_cm"),
+            "waist_cm": latest.get(p, {}).get("waist_cm")} for p, w in people.items()]}
     if route == "token" and method == "POST":
         person = " ".join(str(data.get("person") or "").split())[:40]
         if not person:

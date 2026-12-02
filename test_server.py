@@ -611,10 +611,15 @@ class WebApp(unittest.TestCase):
             self.assertEqual(weigh(bad)[0], 400, bad)
         self.assertEqual(server.sql(self.con, "select person, kg, fat from weights").fetchall(), [("Sam", 110.4, None)])
         earlier = (when - datetime.timedelta(days=7)).isoformat()
-        self.assertEqual(weigh({"kg": 111.2, "at": earlier, "fat": 32})[0], 200)  # a week before, sent late
+        self.assertEqual(weigh({"kg": 111.2, "at": earlier, "fat": 32, "steps_7d": 35000, "height": 1.81,
+                                "height_unit": "m"})[0], 200)  # a week before, sent late
+        self.assertEqual(weigh({"kg": 110.4, "at": at, "steps_7d": "52500", "height": "182", "height_unit": "cm",
+                                "waist": 41, "waist_unit": "in"})[0], 200)
+        self.assertEqual(weigh({"kg": 110.4, "at": at, "steps_7d": "lots", "height": 9})[0], 200)  # extras dropped
         code, status, _ = self.call("GET", "/api/health", cookie=cookie)
         self.assertEqual(status, {"people": [{"person": "Sam", "last": when.isoformat(), "kg": 110.4, "fat": None,
-                                              "previous_kg": 111.2}]})
+                                              "previous_kg": 111.2, "steps": 7500, "height_cm": 182.0,
+                                              "waist_cm": 104.1}]})
         self.call("POST", "/api/health/token", {"person": "Sam"}, cookie=cookie)
         self.assertEqual(weigh({"kg": 110, "at": at})[0], 401)  # a new token retires the old one
 

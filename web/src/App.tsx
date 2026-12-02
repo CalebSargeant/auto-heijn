@@ -301,6 +301,9 @@ interface WeighIn {
   kg: number | null;
   fat: number | null;
   previous_kg: number | null;
+  steps: number | null;
+  height_cm: number | null;
+  waist_cm: number | null;
 }
 
 interface HealthStatus {
@@ -318,6 +321,9 @@ function latest(p: WeighIn): string {
     const change = p.kg - p.previous_kg;
     parts.push(`${change > 0 ? "+" : ""}${change.toFixed(1)} kg since the one before`);
   }
+  if (p.steps !== null) parts.push(`${Math.round(p.steps).toLocaleString()} steps a day`);
+  if (p.waist_cm !== null) parts.push(`waist ${p.waist_cm.toFixed(0)} cm`);
+  if (p.height_cm !== null) parts.push(`${p.height_cm.toFixed(0)} cm tall`);
   return parts.join(" · ");
 }
 
