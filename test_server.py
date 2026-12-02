@@ -255,6 +255,18 @@ class Specials(unittest.TestCase):
         self.assertIn("on bonus: Hellmann's", self.posts[-1][0])
 
 
+class Llm(unittest.TestCase):
+    def test_the_plan_call_answers_without_reasoning(self):
+        sent = []
+        reply = {"choices": [{"message": {"content": 'Here: {"days": []}'}}]}
+        with mock.patch.object(server, "http_json", side_effect=lambda url, body, headers, timeout: sent.append(body)
+                               or reply):
+            self.assertEqual(server.llm("system", "prompt", tokens=16000, think=False), {"days": []})
+            server.llm("system", "prompt")
+        self.assertEqual((sent[0]["max_tokens"], sent[0]["reasoning_effort"]), (16000, "none"))
+        self.assertNotIn("reasoning_effort", sent[1])
+
+
 class MealPlan(unittest.TestCase):
     PICKS = {"kipfilet": {"id": 1, "label": "AH Kipfilet (500 g)", "sure": True},
              "kipdijfilet": {"id": 1, "label": "AH Kipfilet (500 g)", "sure": True},

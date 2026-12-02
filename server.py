@@ -82,8 +82,8 @@ You get the household (who eats, their goals, how much they want to cook), its s
 what each person should eat a day, its saved recipes, a note for this week, and AH's bonus deals for that week.
 Plan breakfast, lunch, dinner and snacks for each day from Monday to Sunday.
 - Cook each meal for everyone who eats it, and give its ingredients in grams for all of them together,
-  weighed as sold (raw meat, dry rice and pasta), oil included. A day's meals add up to what the people
-  eating them should eat that day.
+  weighed as sold (raw meat, dry rice and pasta), oil included. Rough amounts are fine: they are counted
+  from AH's labels and scaled to what everyone should eat afterwards, so don't add them up.
 - Meet each person's goal. Weight loss means plenty of protein and vegetables and smaller carb portions.
   Children never diet. Young children eat the family meals with less salt, a small meat portion and nothing
   they could choke on.
@@ -95,10 +95,11 @@ Plan breakfast, lunch, dinner and snacks for each day from Monday to Sunday.
 - Saved recipes come first: use them for the meals they suit, in the order given, each at most once,
   then plan the rest of the week as usual. Scale a saved recipe to the people eating it and give its number
   as "saved".
-- Keep each dish to one short line in English. Write each ingredient as Dutch search words that find it at AH,
+- Name each dish in English, in one short line. Only ingredients are in Dutch: search words that find them at AH,
   such as "kipfilet" or "magere kwark". Staples the household likely has (oil, salt, pepper, dried herbs and
   spices) still go in the meals, and also under pantry.
-- Things the preferences say to buy every week that no meal uses, such as nappies, go under also.
+- Only things the preferences name to buy every week that no meal uses, such as nappies, go under also.
+  Leave it empty when the preferences name none.
 Answer with JSON only:
 {"days": [{"day": "Monday", "meals": [{"meal": "breakfast", "dish": "...", "for": null, "saved": null,
            "ingredients": [{"item": "<Dutch search words>", "grams": <number>}]}]}],
@@ -344,10 +345,13 @@ def add_items(token, quantities):
         raise ValueError(f'AH refused the items: {out.get("errorMessage") or out["status"]}')
 
 
-def llm(system, prompt, tokens=4096, timeout=90):
-    out = http_json(LLM_URL + "/v1/chat/completions", {"model": LLM_MODEL, "max_tokens": tokens, "messages": [
-        {"role": "system", "content": system}, {"role": "user", "content": prompt}]},
-        {"Authorization": "Bearer " + ENV("LLM_API_KEY", "")}, timeout=timeout)
+def llm(system, prompt, tokens=4096, timeout=90, think=True):
+    body = {"model": LLM_MODEL, "max_tokens": tokens, "messages": [
+        {"role": "system", "content": system}, {"role": "user", "content": prompt}]}
+    if not think:  # a long prompt can otherwise spend every token on reasoning and answer nothing
+        body["reasoning_effort"] = "none"
+    out = http_json(LLM_URL + "/v1/chat/completions", body, {"Authorization": "Bearer " + ENV("LLM_API_KEY", "")},
+                    timeout=timeout)
     text = out["choices"][0]["message"].get("content") or ""
     found = re.search(r"\{.*\}", text, re.S)
     return json.loads(found.group()) if found else {}
@@ -787,7 +791,7 @@ def make_plan(con, note=""):
                        f'What each person should eat a day:\n{daily}\n'
                        f'Saved recipes, least recently planned first:\n{recipe_lines(saved)}\n'
                        f'Note for this week: {note or "(none)"}\nBonus deals that week:\n'
-                 + ("\n".join(offers) or "(none)"), tokens=16000, timeout=300)
+                 + ("\n".join(offers) or "(none)"), tokens=16000, timeout=300, think=False)
     days = [{"day": str(d.get("day") or ""), "meals": [tidy_meal(m, len(saved)) for m in d.get("meals") or []
                                                       if isinstance(m, dict)]}
             for d in answer.get("days") or [] if isinstance(d, dict)]
