@@ -129,11 +129,20 @@ dinner and snacks for each day, built around next week's AH bonus deals, which A
 - The post lists the products the plan needs, each with a ticked box, the number of packs and the price.
   Untick what you already have and press **Add to AH basket**. The meals are in a thread under the post.
 - Each ingredient is matched like a list item (see How it picks), so preferences and `map` apply. Pantry
-  staples such as oil and spices are left out and named. An ingredient it isn't sure of gets its best
+  staples such as oil and spices count in the meals but aren't bought; the post names them. An ingredient it isn't sure of gets its best
   guess, marked `?`, and one it can't find at all is named.
 - The products go into the basket with the same checks as the list: nothing while an order is open or a
   delivery is booked, and nothing while `AH_WRITE` is off.
 - The plan follows what `household` says about the people, their goals and how much they want to cook.
+  For each adult it works out what to eat a day from sex, birth date, height, weight, how active they are,
+  any weight to lose a week (and from when) and breastfeeding, so give those, even rough ones. Mifflin-St
+  Jeor sets the burn; weight loss takes at most 1 kg a week off it, or 0.5 kg and never under 1,800 kcal
+  while breastfeeding. Children get a usual amount for their age, and babies on milk are left out.
+- Every meal lists its ingredients in grams. When it knows what people need, it counts each one from AH's
+  own nutrition label (or an estimate where AH has none), scales the shared meals so the week adds up, and
+  the thread starts with what each person gets a day and how to split each shared meal. Food only one
+  person eats, such as a toddler's snacks, counts for them alone.
+- Things your preferences say to buy every week that no meal uses, such as nappies, are added too.
 - Saved recipes from the web app come first: the plan uses the ones it planned longest ago for the meals
   they suit, scaled to the household, and fills the rest of the week as before. The post names them, and
   their meals say "(saved recipe)" in the thread.
