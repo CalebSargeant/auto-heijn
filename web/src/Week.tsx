@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 
-import { call } from "./api";
+import { ApiError, call } from "./api";
 
 export interface Portion {
   name: string;
@@ -100,7 +100,11 @@ export function WeekView({ onFail }: { onFail: (e: unknown) => void }) {
   const [person, setPerson] = useState(remembered);
 
   useEffect(() => {
-    call<{ weeks: Week[] }>("GET", "/api/plan").then(({ weeks: got }) => setWeeks(got), onFail);
+    call<{ weeks: Week[] }>("GET", "/api/plan").then(
+      ({ weeks: got }) => setWeeks(got),
+      // Until the server and tunnel know the route, the tab says there's no plan rather than failing.
+      (e: unknown) => (e instanceof ApiError && e.status === 404 ? setWeeks([]) : onFail(e)),
+    );
   }, []);
 
   if (weeks === null) return <p className="muted">Loading...</p>;
