@@ -1191,12 +1191,16 @@ def weigh_in(headers, body):
 
 
 def health(con, method, route, data):
-    """Personal tokens for the weigh-in Shortcut, and when each person's last weigh-in arrived (never the weight)."""
+    """Personal tokens for the weigh-in Shortcut, and each person's latest weigh-in with the one before."""
     if route == "" and method == "GET":
-        people = {p: None for (p,) in sql(con, "select person from health_tokens order by person").fetchall()}
-        for person, at in sql(con, "select person, max(at) from weights group by person").fetchall():
-            people[person] = datetime.datetime.fromtimestamp(at, datetime.timezone.utc).isoformat()
-        return 200, {"people": [{"person": p, "last": at} for p, at in people.items()]}
+        people = {p: [] for (p,) in sql(con, "select person from health_tokens order by person").fetchall()}
+        for person, at, kg, fat in sql(con, "select person, at, kg, fat from weights order by at desc").fetchall():
+            if len(people.setdefault(person, [])) < 2:
+                people[person].append((at, kg, fat))
+        return 200, {"people": [{
+            "person": p, "last": datetime.datetime.fromtimestamp(w[0][0], datetime.timezone.utc).isoformat() if w else None,
+            "kg": w[0][1] if w else None, "fat": w[0][2] if w else None,
+            "previous_kg": w[1][1] if len(w) > 1 else None} for p, w in people.items()]}
     if route == "token" and method == "POST":
         person = " ".join(str(data.get("person") or "").split())[:40]
         if not person:

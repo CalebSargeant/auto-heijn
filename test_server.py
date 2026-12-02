@@ -610,8 +610,11 @@ class WebApp(unittest.TestCase):
                     {"kg": 110, "at": "1999-01-01T00:00:00+00:00"}, {"kg": 110}, ["kg", 110]):
             self.assertEqual(weigh(bad)[0], 400, bad)
         self.assertEqual(server.sql(self.con, "select person, kg, fat from weights").fetchall(), [("Sam", 110.4, None)])
+        earlier = (when - datetime.timedelta(days=7)).isoformat()
+        self.assertEqual(weigh({"kg": 111.2, "at": earlier, "fat": 32})[0], 200)  # a week before, sent late
         code, status, _ = self.call("GET", "/api/health", cookie=cookie)
-        self.assertEqual(status, {"people": [{"person": "Sam", "last": when.isoformat()}]})  # when, never the weight
+        self.assertEqual(status, {"people": [{"person": "Sam", "last": when.isoformat(), "kg": 110.4, "fat": None,
+                                              "previous_kg": 111.2}]})
         self.call("POST", "/api/health/token", {"person": "Sam"}, cookie=cookie)
         self.assertEqual(weigh({"kg": 110, "at": at})[0], 401)  # a new token retires the old one
 

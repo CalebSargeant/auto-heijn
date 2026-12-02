@@ -186,8 +186,8 @@ weighing.
 3. Run it once by hand and allow Health access and the connection.
 4. In Automation, add one for when the scale's app **Is Closed**, set to **Run Immediately**, running "Send weigh-in".
 
-Weights land in the `weights` table, one row per person and moment. The page shows when each person's last
-weigh-in arrived, never the number. Making a new token retires the old one.
+Weights land in the `weights` table, one row per person and moment. The page shows each person's latest
+weigh-in and the change since the one before. Making a new token retires the old one.
 
 ## Run by hand
 

@@ -295,8 +295,30 @@ function Editor({
   );
 }
 
+interface WeighIn {
+  person: string;
+  last: string | null;
+  kg: number | null;
+  fat: number | null;
+  previous_kg: number | null;
+}
+
 interface HealthStatus {
-  people: { person: string; last: string | null }[];
+  people: WeighIn[];
+}
+
+const WHEN: Intl.DateTimeFormatOptions = { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" };
+
+function latest(p: WeighIn): string {
+  if (!p.last || p.kg === null) return "no weigh-in yet";
+  const parts = [`${p.kg.toFixed(1)} kg`];
+  if (p.fat !== null) parts.push(`${p.fat.toFixed(1)}% body fat`);
+  parts.push(new Date(p.last).toLocaleString([], WHEN));
+  if (p.previous_kg !== null) {
+    const change = p.kg - p.previous_kg;
+    parts.push(`${change > 0 ? "+" : ""}${change.toFixed(1)} kg since the one before`);
+  }
+  return parts.join(" · ");
 }
 
 function WeighIns({ onBack, onFail }: { onBack: () => void; onFail: (e: unknown) => void }) {
@@ -339,8 +361,7 @@ function WeighIns({ onBack, onFail }: { onBack: () => void; onFail: (e: unknown)
         </header>
         <p className="muted">
           Your scale's app saves each weigh-in to Apple Health. A Shortcut on your phone sends the newest one here when
-          you close the scale's app, and the meal plan sizes your food from it. This page only shows when a weigh-in
-          arrived, never the weight.
+          you close the scale's app, and the meal plan sizes your food from it.
         </p>
         {status === null ? (
           <p className="muted">Loading...</p>
@@ -349,9 +370,7 @@ function WeighIns({ onBack, onFail }: { onBack: () => void; onFail: (e: unknown)
             {status.people.map((p) => (
               <li key={p.person}>
                 <span className="name">{p.person}</span>{" "}
-                <span className="muted">
-                  {p.last ? `last weigh-in ${new Date(p.last).toLocaleString()}` : "no weigh-in yet"}
-                </span>
+                <span className="muted">{latest(p)}</span>
               </li>
             ))}
           </ul>
