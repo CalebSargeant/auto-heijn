@@ -1242,6 +1242,14 @@ def health(con, method, route, data):
     return 404, {"error": "not found"}
 
 
+def plan_weeks(con, today=None):
+    """The planner's weeks for the app, from kv week:<monday>: the one running today and the next, if planned."""
+    today = today or datetime.date.today()
+    monday = (today - datetime.timedelta(days=today.weekday())).isoformat()
+    rows = sql(con, "select v from kv where k >= %s and k < %s order by k limit 2", ("week:" + monday, "week;"))
+    return [json.loads(v) for (v,) in rows.fetchall()]
+
+
 def web_api(method, path, headers, body):
     """The web app's API, which only its Pages Function reaches. Answers (status, body, extra headers)."""
     if not from_proxy(headers):
@@ -1273,6 +1281,8 @@ def web_api(method, path, headers, body):
             if path.startswith("/api/health"):
                 code, answer = health(con, method, path.removeprefix("/api/health").strip("/"), data)
                 return code, answer, fresh
+            if path == "/api/plan" and method == "GET":
+                return 200, {"weeks": plan_weeks(con)}, fresh
             return 404, {"error": "not found"}, []
     except ValueError as e:
         return 400, {"error": str(e)}, []

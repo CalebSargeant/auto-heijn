@@ -627,6 +627,23 @@ class WebApp(unittest.TestCase):
         self.call("POST", "/api/health/token", {"person": "Sam"}, cookie=cookie)
         self.assertEqual(weigh({"kg": 110, "at": at})[0], 401)  # a new token retires the old one
 
+    def test_the_app_gets_this_week_and_next_from_the_planner(self):
+        for monday in ("2026-11-30", "2026-12-07", "2026-12-14", "2026-12-21"):
+            server.put(self.con, "week:" + monday, {"monday": monday})
+        server.put(self.con, "plan:tried", "2026-12-07")
+        self.assertEqual(server.plan_weeks(self.con, datetime.date(2026, 12, 13)),
+                         [{"monday": "2026-12-07"}, {"monday": "2026-12-14"}])
+        self.assertEqual(server.plan_weeks(self.con, datetime.date(2026, 12, 14)),
+                         [{"monday": "2026-12-14"}, {"monday": "2026-12-21"}])
+        self.assertEqual(server.plan_weeks(self.con, datetime.date(2027, 1, 4)), [])
+        self.assertEqual(self.call("GET", "/api/plan")[0], 401)
+        cookie = self.session(server.start_session(self.con, "a@example.com"))
+        today = datetime.date.today()
+        server.put(self.con, "week:" + (today - datetime.timedelta(days=today.weekday())).isoformat(), {"now": 1})
+        code, got, _ = self.call("GET", "/api/plan", cookie=cookie)
+        self.assertEqual((code, got), (200, {"weeks": server.plan_weeks(self.con)}))
+        self.assertEqual(got["weeks"][0], {"now": 1})
+
     def test_enrol_then_sign_in_with_the_passkey(self):
         self.assertEqual(self.call("POST", "/api/auth/enroll/options", X_Viewer_Assertion="viewer-jwt")[0], 401)
         self.viewer = {"email": "c@example.com"}

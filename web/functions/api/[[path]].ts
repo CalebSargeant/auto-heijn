@@ -6,7 +6,7 @@ export interface Env {
 }
 
 const SESSION = "__Host-ah_session";
-const ROUTES = /^\/api\/(auth\/|recipes(\/|$)|health(\/|$))/;
+const ROUTES = /^\/api\/(auth\/|recipes(\/|$)|health(\/|$)|plan$)/;
 // The phone Shortcut signs weigh-ins with its own token; no other route gets an Authorization header through.
 const TOKEN_ROUTE = "/api/health/weigh-in";
 
