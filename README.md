@@ -180,14 +180,18 @@ weighing.
    - **Get Details of Health Sample**: Value. Add two more for Unit and Start Date.
    - **Format Date** on the Start Date: ISO 8601, with time.
    - Optionally **Find Health Samples** where Type is Body Fat Percentage, latest one, and get its Value.
+   - **Find Health Samples** where Type is Steps and Start Date is in the last 7 days, then **Calculate
+     Statistics**: Sum. Also the latest Height (Value and Unit) and, if you log it, Waist Circumference.
    - **Get Contents of URL**: `https://<web app host>/api/health/weigh-in`, method POST, header
      `Authorization: Bearer <your token>`, request body JSON with `kg` (the Value), `unit` (the Unit),
-     `at` (the formatted date) and, if you added it, `fat`.
+     `at` (the formatted date), `steps_7d` (the sum), `height` and `height_unit`, and, if you added them, `fat`,
+     `waist` and `waist_unit`.
 3. Run it once by hand and allow Health access and the connection.
 4. In Automation, add one for when the scale's app **Is Closed**, set to **Run Immediately**, running "Send weigh-in".
 
-Weights land in the `weights` table, one row per person and moment. The page shows each person's latest
-weigh-in and the change since the one before. Making a new token retires the old one.
+Weights land in the `weights` table, one row per person and moment, and the extras (daily steps averaged over the
+week, height, waist) in `health`. The page shows each person's latest weigh-in, the change since the one before,
+their steps a day, height and waist. A bad extra is dropped without losing the weight. Making a new token retires the old one.
 
 ## Run by hand
 
