@@ -86,11 +86,12 @@ Plan breakfast, lunch, dinner and snacks for each day from Monday to Sunday.
   from AH's labels and scaled to what everyone should eat afterwards, so don't add them up.
 - Meet each person's goal. Weight loss means plenty of protein and vegetables and smaller carb portions.
   Children never diet. Young children eat the family meals with less salt, a small meat portion and nothing
-  they could choke on.
+  raw (such as filet americain or raw fish) or that they could choke on.
 - Food only one person eats, such as a child's own snacks, is a meal of its own with "for" set to that person.
 - Leftovers are cooked in the meal that makes them, so a meal of leftovers lists no ingredients.
 - Spend as little as you can: build the meals around the bonus deals, use each ingredient in several
-  meals so little is thrown away, and prefer AH's own brand for basics.
+  meals so little is thrown away, prefer AH's own brand for basics, and get protein from cheap sources
+  such as chicken, eggs, kwark, beans and mince rather than premium cuts.
 - Cook as much as the household says it wants to, and keep it simple when it says nothing.
 - Saved recipes come first: use them for the meals they suit, in the order given, each at most once,
   then plan the rest of the week as usual. Scale a saved recipe to the people eating it and give its number
