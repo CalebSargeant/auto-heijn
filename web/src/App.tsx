@@ -2,6 +2,7 @@ import { useEffect, useState, type FormEvent } from "react";
 
 import { ApiError, blank, call, payload, type Ceremony, type Draft, type Recipe } from "./api";
 import { assertionJSON } from "./credential";
+import { WeekView } from "./Week";
 
 function message(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -86,6 +87,7 @@ function Book({ onSignedOut }: { onSignedOut: () => void }) {
   const [recipes, setRecipes] = useState<Recipe[] | null>(null);
   const [editing, setEditing] = useState<Draft | null>(null);
   const [weighIns, setWeighIns] = useState(false);
+  const [tab, setTab] = useState<"plan" | "recipes">("plan");
   const [error, setError] = useState("");
 
   function fail(e: unknown) {
@@ -121,41 +123,58 @@ function Book({ onSignedOut }: { onSignedOut: () => void }) {
   }
   return (
     <main className="page">
-      <header className="bar">
-        <h1>Recipes</h1>
-        <button className="primary" type="button" onClick={() => setEditing(blank())}>
-          Add
+      <nav className="chips" aria-label="Sections">
+        <button type="button" aria-pressed={tab === "plan"} onClick={() => setTab("plan")}>
+          Meal plan
         </button>
-      </header>
+        <button type="button" aria-pressed={tab === "recipes"} onClick={() => setTab("recipes")}>
+          Recipes
+        </button>
+      </nav>
       {error && (
         <p className="error" role="alert">
           {error}
         </p>
       )}
-      {recipes === null ? (
-        <p className="muted">Loading...</p>
-      ) : recipes.length === 0 ? (
-        <p className="muted">No recipes yet. Add the ones you like to cook, and the weekly meal plan uses them first.</p>
+      {tab === "plan" ? (
+        <WeekView onFail={fail} />
       ) : (
-        <ul className="list">
-          {recipes.map((recipe) => (
-            <li key={recipe.id}>
-              <button className="row" type="button" onClick={() => setEditing(recipe)}>
-                <span className="name">{recipe.name}</span>
-                <span className="muted">
-                  Serves {recipe.servings}, {recipe.used ? `last planned the week of ${recipe.used}` : "not planned yet"}
-                </span>
-              </button>
-            </li>
-          ))}
-        </ul>
+        <>
+          <header className="bar">
+            <h1>Recipes</h1>
+            <button className="primary" type="button" onClick={() => setEditing(blank())}>
+              Add
+            </button>
+          </header>
+          {recipes === null ? (
+            <p className="muted">Loading...</p>
+          ) : recipes.length === 0 ? (
+            <p className="muted">No recipes yet. Add the ones you like to cook, and the weekly meal plan uses them first.</p>
+          ) : (
+            <ul className="list">
+              {recipes.map((recipe) => (
+                <li key={recipe.id}>
+                  <button className="row" type="button" onClick={() => setEditing(recipe)}>
+                    <span className="name">{recipe.name}</span>
+                    <span className="muted">
+                      Serves {recipe.servings},{" "}
+                      {recipe.used ? `last planned the week of ${recipe.used}` : "not planned yet"}
+                    </span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </>
       )}
-      <button className="link" type="button" onClick={() => setWeighIns(true)}>
-        Weigh-ins from Apple Health
-      </button>
-      <button className="link" type="button" onClick={signOut}>
-        Sign out
-      </button>
+      <div className="actions">
+        <button className="link" type="button" onClick={() => setWeighIns(true)}>
+          Weigh-ins from Apple Health
+        </button>
+        <button className="link" type="button" onClick={signOut}>
+          Sign out
+        </button>
+      </div>
     </main>
   );
 }

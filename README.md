@@ -146,8 +146,11 @@ dinner and snacks for each day, built around next week's AH bonus deals, which A
 
 `web/` holds the household's recipes for the meal plan to build on: a name, servings, ingredients with
 amounts, and steps or a link. It installs on an iPhone from Safari with Share, Add to Home Screen.
+Its Meal plan tab shows the planned week: each day's meals with each person's amounts, the recipes,
+notes and the shopping list, and next week's once that is planned.
 
-- It runs on Cloudflare Pages. A Pages Function passes `/api/auth/*` and `/api/recipes*` to the server
+- It runs on Cloudflare Pages. A Pages Function passes `/api/auth/*`, `/api/recipes*`, `/api/health*`
+  and `/api/plan` to the server
   through a Cloudflare Tunnel, behind an Access app that admits only the Function's service token, and
   the server checks the JWT Access adds to each of those requests.
 - Sign-in uses passkeys. Add one once at `/enroll`, which sits behind an Access login, with an email
@@ -155,6 +158,8 @@ amounts, and steps or a link. It installs on an iPhone from Safari with Share, A
 - Each recipe is a row in the server's database, so edits from two phones don't overwrite each other.
   The plan sees every recipe; a long book goes to it in short form rather than cut.
 - Name ingredients the way you would search for them at AH. The plan matches them like list items.
+- `GET /api/plan` returns the weeks a planner saved in kv `week:<Monday>` (JSON, as the Meal plan tab
+  reads it), from the one running today: at most this week and the next.
 
 To set it up:
 

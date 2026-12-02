@@ -35,7 +35,8 @@ describe("API proxy", () => {
   it("refuses any other hostname and any route the web app doesn't use", async () => {
     const upstream = stubUpstream();
     for (const [path, host] of [["/api/recipes", "auto-heijn.pages.dev"], ["/api/sync", "app.test"],
-                                ["/api/recipesx", "app.test"], ["/api/healthz", "app.test"]] as const) {
+                                ["/api/recipesx", "app.test"], ["/api/healthz", "app.test"],
+                                ["/api/planx", "app.test"], ["/api/plan/1", "app.test"]] as const) {
       expect((await onRequest({ request: request(path, {}, host), env })).status).toBe(404);
     }
     expect(upstream).not.toHaveBeenCalled();
@@ -87,6 +88,12 @@ describe("API proxy", () => {
     upstream = stubUpstream();
     await onRequest({ request: request("/api/health/token", { authorization: "Bearer t0k" }), env });
     expect(sent(upstream).headers.get("authorization")).toBeNull();
+  });
+
+  it("lets the app read the meal plan", async () => {
+    const upstream = stubUpstream();
+    expect((await onRequest({ request: request("/api/plan"), env })).status).toBe(200);
+    expect(sent(upstream).url).toBe("https://origin.test/api/plan");
   });
 
   it("maps an upstream redirect to 502", async () => {
