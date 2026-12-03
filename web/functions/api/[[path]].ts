@@ -67,6 +67,9 @@ export async function onRequest({ request, env }: { request: Request; env: Env }
   });
   const contentType = upstream.headers.get("content-type");
   if (contentType) response.set("content-type", contentType);
-  for (const cookie of upstream.headers.getSetCookie()) response.append("set-cookie", cookie);
+  // Access answers the service token with its own CF_Authorization, which would let the caller skip this Function.
+  for (const cookie of upstream.headers.getSetCookie()) {
+    if (cookie.startsWith(`${SESSION}=`)) response.append("set-cookie", cookie);
+  }
   return new Response(upstream.body, { status: upstream.status, headers: response });
 }

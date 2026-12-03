@@ -96,6 +96,16 @@ describe("API proxy", () => {
     expect(sent(upstream).url).toBe("https://origin.test/api/plan");
   });
 
+  it("passes on only the app's session cookie, never Access's own", async () => {
+    const session = "__Host-ah_session=s1; Max-Age=60; Path=/; Secure; HttpOnly; SameSite=Strict";
+    const headers = new Headers({ "content-type": "application/json" });
+    headers.append("set-cookie", "CF_Authorization=api-token; Path=/; Secure; SameSite=none");
+    headers.append("set-cookie", session);
+    stubUpstream(new Response("{}", { headers }));
+    const response = await onRequest({ request: request("/api/auth/login/verify"), env });
+    expect(response.headers.getSetCookie()).toEqual([session]);
+  });
+
   it("maps an upstream redirect to 502", async () => {
     stubUpstream(new Response(null, { status: 302, headers: { location: "https://login" } }));
     const response = await onRequest({ request: request("/api/recipes"), env });
