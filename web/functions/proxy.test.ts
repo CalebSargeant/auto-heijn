@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { onRequest, type Env } from "./api/[[path]]";
+import { onRequestPost as weighInRoute } from "./weigh-in";
 
 const env: Env = {
   API_ORIGIN: "https://origin.test",
@@ -90,21 +91,24 @@ describe("API proxy", () => {
     expect(sent(upstream).headers.get("authorization")).toBeNull();
   });
 
-  it("takes the Shortcut's weigh-ins on another custom domain too, never on pages.dev", async () => {
+  it("takes the Shortcut's weigh-ins at /weigh-in on a host of its own, never on pages.dev", async () => {
     const weighIn = (host: string) =>
-      new Request(`https://${host}/api/health/weigh-in`, {
+      new Request(`https://${host}/weigh-in`, {
         method: "POST",
-        body: "{}",
-        headers: { authorization: "Bearer t0k" },
+        body: '{"kg": 80}',
+        headers: { authorization: "Bearer t0k", "cf-connecting-ip": "198.51.100.9" },
       });
     const upstream = stubUpstream();
-    expect((await onRequest({ request: weighIn("health.test"), env })).status).toBe(200);
-    expect(sent(upstream).url).toBe("https://origin.test/api/health/weigh-in");
-    expect(sent(upstream).headers.get("authorization")).toBe("Bearer t0k");
+    expect((await weighInRoute({ request: weighIn("health.test"), env })).status).toBe(200);
+    const { url, headers } = sent(upstream);
+    expect(url).toBe("https://origin.test/api/health/weigh-in");
+    expect(headers.get("authorization")).toBe("Bearer t0k");
+    expect(headers.get("x-client-ip")).toBe("198.51.100.9");
+    expect(await new Response(upstream.mock.calls[0]![1]?.body).text()).toBe('{"kg": 80}');
     for (const host of ["auto-heijn.pages.dev", "abc123.auto-heijn.pages.dev"]) {
-      expect((await onRequest({ request: weighIn(host), env })).status).toBe(404);
+      expect((await weighInRoute({ request: weighIn(host), env })).status).toBe(404);
     }
-    for (const path of ["/api/recipes", "/api/health", "/api/plan", "/api/auth/login/options"]) {
+    for (const path of ["/api/health/weigh-in", "/api/recipes", "/api/plan"]) {
       expect((await onRequest({ request: request(path, {}, "health.test"), env })).status).toBe(404);
     }
     expect(upstream).toHaveBeenCalledTimes(1);

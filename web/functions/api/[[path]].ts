@@ -26,10 +26,7 @@ export async function onRequest({ request, env }: { request: Request; env: Env }
     return new Response(null, { status: 503 });
   }
   const url = new URL(request.url);
-  // The Shortcut may also post to another custom domain of this project; pages.dev hosts never reach the API.
-  const host =
-    url.hostname === env.APP_HOST || (url.pathname === TOKEN_ROUTE && !url.hostname.endsWith(".pages.dev"));
-  if (!host || !ROUTES.test(url.pathname)) {
+  if (url.hostname !== env.APP_HOST || !ROUTES.test(url.pathname)) {
     return new Response(null, { status: 404 });
   }
 
