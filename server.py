@@ -1144,9 +1144,19 @@ def passkey(con, route, headers, data):
     return 404, {"error": "not found"}, []
 
 
+def number(value, whole=False):
+    """A number as JSON, or as text in the phone's own locale: 80,5 for 80.5, and for counts 52.345 for 52345."""
+    if not isinstance(value, str):
+        return float(value)
+    text = value.strip().replace(" ", "").replace(" ", "")
+    if whole and re.fullmatch(r"\d{1,3}([.,]\d{3})+", text):
+        text = re.sub(r"[.,]", "", text)
+    return float(text.replace(",", "."))
+
+
 def measure(value, low, high, what):
     try:
-        n = float(value)
+        n = number(value)
     except (TypeError, ValueError):
         raise ValueError(f"{what} isn't a number") from None
     if not low <= n <= high:
@@ -1154,10 +1164,10 @@ def measure(value, low, high, what):
     return n
 
 
-def extra(value, unit, low, high, scale):
+def extra(value, unit, low, high, scale, whole=False):
     """An optional reading from Health in its own unit, or None when it is missing or doesn't make sense."""
     try:
-        n = float(value) * scale.get(str(unit or "").strip().lower(), 1)
+        n = number(value, whole) * scale.get(str(unit or "").strip().lower(), 1)
     except (TypeError, ValueError):
         return None
     return round(n, 1) if low <= n <= high else None
@@ -1182,7 +1192,7 @@ def weigh_in(headers, body):
                 kg *= 0.45359237
             kg = measure(kg, 20, 350, "weight")
             try:  # Apple Health may give body fat as a fraction; a bad one never costs the weight
-                fat = float(data.get("fat"))
+                fat = number(data.get("fat"))
                 fat = round(fat * 100 if 0 < fat < 1 else fat, 1)
                 fat = fat if 2 <= fat <= 75 else None
             except (TypeError, ValueError):
@@ -1197,7 +1207,7 @@ def weigh_in(headers, body):
                      " kg = excluded.kg, fat = excluded.fat, ts = excluded.ts",
                 (row[0], at, round(kg, 2), fat, "apple health", time.time()))
             # Optional extras: the past 7 days' steps, height and waist. A bad one is dropped, never the weight.
-            extras = {"steps_day": extra(data.get("steps_7d"), None, 0, 700_000, {}),
+            extras = {"steps_day": extra(data.get("steps_7d"), None, 0, 700_000, {}, whole=True),
                       "height_cm": extra(data.get("height"), data.get("height_unit"), 100, 230,
                                          {"m": 100, "in": 2.54, "ft": 30.48}),
                       "waist_cm": extra(data.get("waist"), data.get("waist_unit"), 40, 200, {"m": 100, "in": 2.54})}
