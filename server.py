@@ -1158,7 +1158,7 @@ def measure(value, low, high, what):
     try:
         n = number(value)
     except (TypeError, ValueError):
-        raise ValueError(f"{what} isn't a number") from None
+        raise ValueError(f"{what} isn't a number: got {value!r:.40}") from None  # so a Shortcut's owner can see why
     if not low <= n <= high:
         raise ValueError(f"{what} {n:g} is out of range")
     return n

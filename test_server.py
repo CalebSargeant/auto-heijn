@@ -652,6 +652,9 @@ class WebApp(unittest.TestCase):
         self.assertEqual(server.sql(self.con, "select kg, fat from weights").fetchall(), [(80.5, 25.0)])
         self.assertEqual(dict(server.sql(self.con, "select kind, value from health").fetchall()),
                          {"steps_day": 7478, "height_cm": 176.0})
+        code, answer, _ = self.call("POST", "/api/health/weigh-in", {**body, "kg": "106\n9"}, origin="",
+                                    Authorization=f"Bearer {token}")
+        self.assertEqual((code, answer), (400, {"error": "weight isn't a number: got '106\\n9'"}))
 
     def test_the_app_gets_this_week_and_next_from_the_planner(self):
         for monday in ("2026-11-30", "2026-12-07", "2026-12-14", "2026-12-21"):
