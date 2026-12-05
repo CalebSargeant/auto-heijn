@@ -1179,6 +1179,7 @@ def weigh_in(headers, body):
         return 429, {"error": "too many weigh-ins, wait a minute"}, []
     auth = headers.get("Authorization", "")
     token = auth[7:].strip() if auth.startswith("Bearer ") else ""
+    data = None
     try:
         data = json.loads(body or b"{}")
         if not isinstance(data, dict):
@@ -1219,7 +1220,10 @@ def weigh_in(headers, body):
                              " value = excluded.value", (row[0], at, kind, value))
             con.commit()
     except ValueError as e:
-        return 400, {"error": str(e)}, []
+        answer = {"error": str(e)}
+        if isinstance(data, dict):  # every field as it arrived, so the phone's owner sees which step came up empty
+            answer["got"] = {str(k)[:20]: repr(v)[:40] for k, v in list(data.items())[:12]}
+        return 400, answer, []
     return 200, {"saved": True}, []
 
 
