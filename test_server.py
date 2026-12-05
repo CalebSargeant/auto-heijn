@@ -636,6 +636,23 @@ class WebApp(unittest.TestCase):
         self.call("POST", "/api/health/token", {"person": "Sam"}, cookie=cookie)
         self.assertEqual(weigh({"kg": 110, "at": at})[0], 401)  # a new token retires the old one
 
+    def test_weigh_ins_take_numbers_as_a_dutch_phone_writes_them(self):
+        self.assertEqual([server.number(v) for v in (80.5, "80,5", "80.5", " 80,50 ")], [80.5] * 4)
+        self.assertEqual([server.number(v, whole=True) for v in ("52.345", "52,345", "52345", "1.234.567", 52345.0)],
+                         [52345, 52345, 52345, 1234567, 52345])
+        for bad in ("1.080,5", "heavy", None):
+            with self.assertRaises((TypeError, ValueError)):
+                server.number(bad)
+        cookie = self.session(server.start_session(self.con, "a@example.com"))
+        token = self.call("POST", "/api/health/token", {"person": "Sam"}, cookie=cookie)[1]["token"]
+        at = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=1)).replace(microsecond=0)
+        body = {"kg": "80,5", "at": at.isoformat(), "fat": "0,25", "steps_7d": "52.345", "height": "176,0"}
+        self.assertEqual(self.call("POST", "/api/health/weigh-in", body, origin="",
+                                   Authorization=f"Bearer {token}")[0], 200)
+        self.assertEqual(server.sql(self.con, "select kg, fat from weights").fetchall(), [(80.5, 25.0)])
+        self.assertEqual(dict(server.sql(self.con, "select kind, value from health").fetchall()),
+                         {"steps_day": 7478, "height_cm": 176.0})
+
     def test_the_app_gets_this_week_and_next_from_the_planner(self):
         for monday in ("2026-11-30", "2026-12-07", "2026-12-14", "2026-12-21"):
             server.put(self.con, "week:" + monday, {"monday": monday})
