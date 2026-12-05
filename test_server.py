@@ -614,7 +614,9 @@ class WebApp(unittest.TestCase):
             return self.call("POST", "/api/health/weigh-in", body, origin="", Authorization=f"Bearer {token}", **more)
         self.assertEqual(weigh({"kg": 110.4, "at": at}, token="wrong")[0], 401)
         self.assertEqual(weigh({"kg": 110.4, "at": at}, proxy="forged")[0], 401)  # only through the Function
-        self.assertEqual(weigh({"kg": 110.4, "at": at, "fat": 31.5})[:2], (200, {"saved": True}))
+        code, answer, _ = weigh({"kg": 110.4, "at": at, "fat": 31.5})
+        self.assertEqual((code, answer["saved"], answer["kg"]), (200, True, 110.4))
+        self.assertEqual(answer["got"], {"kg": "110.4", "at": repr(at), "fat": "31.5"})  # what the phone really sent
         self.assertEqual(server.sql(self.con, "select fat from weights").fetchone(), (31.5,))
         self.assertEqual(weigh({"kg": 110.4, "at": at, "fat": 0.302})[0], 200)  # a fraction, as Health may store it
         self.assertEqual(server.sql(self.con, "select fat from weights").fetchone(), (30.2,))

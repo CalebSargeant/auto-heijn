@@ -1221,10 +1221,15 @@ def weigh_in(headers, body):
             con.commit()
     except ValueError as e:
         answer = {"error": str(e)}
-        if isinstance(data, dict):  # every field as it arrived, so the phone's owner sees which step came up empty
-            answer["got"] = {str(k)[:20]: repr(v)[:40] for k, v in list(data.items())[:12]}
+        if isinstance(data, dict):
+            answer["got"] = received(data)
         return 400, answer, []
-    return 200, {"saved": True}, []
+    return 200, {"saved": True, "kg": round(kg, 2), "got": received(data)}, []
+
+
+def received(data):
+    """Each field as the phone sent it, cut short, so its owner can see which Shortcut step gave what."""
+    return {str(k)[:20]: repr(v)[:40] for k, v in list(data.items())[:12]}
 
 
 def health(con, method, route, data):
