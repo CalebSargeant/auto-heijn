@@ -90,6 +90,26 @@ describe("API proxy", () => {
     expect(sent(upstream).headers.get("authorization")).toBeNull();
   });
 
+  it("takes the Shortcut's weigh-ins on another custom domain too, never on pages.dev", async () => {
+    const weighIn = (host: string) =>
+      new Request(`https://${host}/api/health/weigh-in`, {
+        method: "POST",
+        body: "{}",
+        headers: { authorization: "Bearer t0k" },
+      });
+    const upstream = stubUpstream();
+    expect((await onRequest({ request: weighIn("health.test"), env })).status).toBe(200);
+    expect(sent(upstream).url).toBe("https://origin.test/api/health/weigh-in");
+    expect(sent(upstream).headers.get("authorization")).toBe("Bearer t0k");
+    for (const host of ["auto-heijn.pages.dev", "abc123.auto-heijn.pages.dev"]) {
+      expect((await onRequest({ request: weighIn(host), env })).status).toBe(404);
+    }
+    for (const path of ["/api/recipes", "/api/health", "/api/plan", "/api/auth/login/options"]) {
+      expect((await onRequest({ request: request(path, {}, "health.test"), env })).status).toBe(404);
+    }
+    expect(upstream).toHaveBeenCalledTimes(1);
+  });
+
   it("lets the app read the meal plan", async () => {
     const upstream = stubUpstream();
     expect((await onRequest({ request: request("/api/plan"), env })).status).toBe(200);

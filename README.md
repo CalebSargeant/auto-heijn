@@ -153,6 +153,8 @@ notes and the shopping list, and next week's once that is planned.
   and `/api/plan` to the server
   through a Cloudflare Tunnel, behind an Access app that admits only the Function's service token, and
   the server checks the JWT Access adds to each of those requests.
+- The Shortcut's `POST /api/health/weigh-in` also answers on any other custom domain of the Pages project,
+  never on `*.pages.dev`, so weigh-ins can have a host of their own. The app itself stays on `APP_HOST`.
 - Sign-in uses passkeys. Add one once at `/enroll`, which sits behind an Access login, with an email
   from `HOUSEHOLD_EMAILS`. After that the app signs in with Face ID, and a session lasts a year.
 - Each recipe is a row in the server's database, so edits from two phones don't overwrite each other.
@@ -189,7 +191,7 @@ weighing.
    - Optionally **Find Health Samples** where Type is Body Fat Percentage, latest one, and get its Value.
    - **Find Health Samples** where Type is Steps and Start Date is in the last 7 days, then **Calculate
      Statistics**: Sum. Also the latest Height (Value and Unit) and, if you log it, Waist Circumference.
-   - **Get Contents of URL**: `https://<web app host>/api/health/weigh-in`, method POST, header
+   - **Get Contents of URL**: `https://<web app or weigh-in host>/api/health/weigh-in`, method POST, header
      `Authorization: Bearer <your token>`, request body JSON with `kg` (the Value), `unit` (the Unit),
      `at` (the formatted date), `steps_7d` (the sum), `height` and `height_unit`, and, if you added them, `fat`,
      `waist` and `waist_unit`.
