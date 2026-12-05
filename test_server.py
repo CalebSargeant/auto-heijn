@@ -654,7 +654,9 @@ class WebApp(unittest.TestCase):
                          {"steps_day": 7478, "height_cm": 176.0})
         code, answer, _ = self.call("POST", "/api/health/weigh-in", {**body, "kg": "106\n9"}, origin="",
                                     Authorization=f"Bearer {token}")
-        self.assertEqual((code, answer), (400, {"error": "weight isn't a number: got '106\\n9'"}))
+        self.assertEqual((code, answer["error"]), (400, "weight isn't a number: got '106\\n9'"))
+        self.assertEqual(answer["got"], {"kg": "'106\\n9'", "at": repr(at.isoformat()), "fat": "'0,25'",
+                                         "steps_7d": "'52.345'", "height": "'176,0'"})
 
     def test_the_app_gets_this_week_and_next_from_the_planner(self):
         for monday in ("2026-11-30", "2026-12-07", "2026-12-14", "2026-12-21"):
