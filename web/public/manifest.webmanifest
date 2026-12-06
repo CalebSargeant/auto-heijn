@@ -1,7 +1,7 @@
 {
   "id": "/",
-  "name": "auto-heijn recipes",
-  "short_name": "Recipes",
+  "name": "Hearth",
+  "short_name": "Hearth",
   "lang": "en",
   "start_url": "/",
   "scope": "/",

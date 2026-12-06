@@ -1,6 +1,7 @@
-# auto-heijn
+# Hearth
 
-Fills your Albert Heijn basket from an Apple Reminders shopping list. You check out yourself.
+Fills your Albert Heijn basket from an Apple Reminders shopping list, and keeps the household's meal plan, recipes
+and weigh-ins in a web app. You check out yourself. The server, its image and the Mac bridge go by auto-heijn.
 
 Three parts:
 
@@ -142,9 +143,9 @@ dinner and snacks for each day, built around next week's AH bonus deals, which A
 - **Make a new plan** replaces it, and so does `plan`. Before Friday, `plan` plans the current week.
   Prices are today's, so the total is an estimate.
 
-## Recipes web app
+## Hearth web app
 
-`web/` holds the household's recipes for the meal plan to build on: a name, servings, ingredients with
+`web/` is Hearth, the web app: the weekly meal plan, weigh-ins, and the household's recipes for the plan to build on: a name, servings, ingredients with
 amounts, and steps or a link. It installs on an iPhone from Safari with Share, Add to Home Screen.
 Its Meal plan tab shows the planned week: each day's meals with each person's amounts, the recipes,
 notes and the shopping list, and next week's once that is planned.
