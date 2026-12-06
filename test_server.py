@@ -659,6 +659,14 @@ class WebApp(unittest.TestCase):
                                    Authorization=f"Bearer {token}")[0], 200)
         self.assertEqual(server.sql(self.con, "select value from health where kind = 'steps_day'").fetchone(),
                          (5989,))  # the larger device's week, never both added up
+        dates = [(at.date() - datetime.timedelta(days=d)).isoformat() for d in range(8, -1, -1)]  # 8 days ago to today
+        counts = ["6.426", "6.500", "5.385", "5.667", "7.813", "7.323", "4.808", "4.430", "408"]
+        grouped = {**body, "steps_daily": "\n".join(counts + ["3.000"]), "steps_dates": "\n".join(dates + [dates[-2]])}
+        code, answer, _ = self.call("POST", "/api/health/weigh-in", grouped, origin="", Authorization=f"Bearer {token}")
+        self.assertEqual((code, answer["steps_days"]), (200, dict(zip(dates[1:8], (6500, 5385, 5667, 7813, 7323, 4808,
+                                                                                    4430)))))
+        self.assertEqual(server.sql(self.con, "select value from health where kind = 'steps_day'").fetchone(),
+                         (5989,))  # the 7 full days before the weigh-in; a day sent twice keeps its larger count
         code, answer, _ = self.call("POST", "/api/health/weigh-in", {**body, "kg": "106\n9"}, origin="",
                                     Authorization=f"Bearer {token}")
         self.assertEqual((code, answer["error"]), (400, "weight isn't a number: got '106\\n9'"))

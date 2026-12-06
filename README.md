@@ -189,16 +189,17 @@ weighing.
    - **Get Details of Health Sample**: Value. Add two more for Unit and Start Date.
    - **Format Date** on the Start Date: ISO 8601, with time.
    - Optionally **Find Health Samples** where Type is Body Fat Percentage, latest one, and get its Value.
-   - **Find Health Samples** where Type is Steps and Start Date is in the last 7 days, then **Calculate
-     Statistics**: Sum. With an Apple Watch as well, make one search per device (Source is the Watch, Source is
-     the iPhone) and send both sums, as `steps_watch_7d` and `steps_phone_7d`. Adding the two would count shared
-     walks twice, so the server takes the larger. Also the latest Height (Value and Unit) and, if you log it,
-     Waist Circumference.
+   - **Find Health Samples** where Type is Steps and Start Date is in the last 8 days, grouped by Day. Get its
+     Value and its Start Date, and **Format Date** the Start Date as ISO 8601 without time. The server averages
+     the 7 full days before the weigh-in. A day that comes twice keeps the larger count, so a Watch and an iPhone
+     never add up. (`steps_7d`, one 7-day sum, or `steps_watch_7d` and `steps_phone_7d`, one per device, also
+     work.) Also the latest Height (Value and Unit) and, if you log it, Waist Circumference.
    - **Get Contents of URL**: `https://<weigh-in host>/weigh-in` (or `https://<web app host>/api/health/weigh-in`),
      method POST, header `Authorization: Bearer <your token>`,
      request body JSON with `kg` (the Value), `unit` (the Unit),
-     `at` (the formatted date), `steps_7d` (the sum), `height` and `height_unit`, and, if you added them, `fat`,
-     `waist` and `waist_unit`.
+     `at` (the formatted date), `steps_daily` and `steps_dates` (the daily Values and formatted Start Dates),
+     `height` and `height_unit`, and, if you added them, `fat`, `waist` and `waist_unit`. The answer lists the
+     days and steps it used, to compare with the Health app.
 3. Run it once by hand and allow Health access and the connection.
 4. In Automation, add one for when the scale's app **Is Closed**, set to **Run Immediately**, running "Send weigh-in".
 
