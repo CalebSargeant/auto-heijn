@@ -1,6 +1,7 @@
-# auto-heijn
+# Hearth
 
-Fills your Albert Heijn basket from an Apple Reminders shopping list. You check out yourself.
+Fills your Albert Heijn basket from an Apple Reminders shopping list, and keeps the household's meal plan, recipes
+and weigh-ins in a web app. You check out yourself. The server, its image and the Mac bridge go by auto-heijn.
 
 Three parts:
 
