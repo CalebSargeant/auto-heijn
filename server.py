@@ -84,30 +84,45 @@ pick is null when no candidate is the thing on the list; then give search words 
 sure is false when the entry is ambiguous or no candidate clearly fits."""
 PLAN = """You plan a week of meals for a household that shops at Albert Heijn in the Netherlands.
 You get the household (who eats, their goals, how much they want to cook), its standing preferences,
-its saved recipes, a note for this week, and AH's bonus deals for that week.
+what each person should eat a day, its saved recipes, a note for this week, and AH's bonus deals for that week.
 Plan breakfast, lunch, dinner and snacks for each day from Monday to Sunday.
-- Meet each person's goal. Weight loss means a moderate calorie deficit with plenty of protein. Children
-  are never on a deficit and a breastfeeding mother at most on a mild one. Young children eat the family
-  meals with less salt and nothing they could choke on.
+- Cook each meal for everyone who eats it, and give its ingredients in grams for all of them together,
+  weighed as sold (raw meat, dry rice and pasta), oil included. Rough amounts are fine: they are counted
+  from AH's labels and scaled to what everyone should eat afterwards, so don't add them up.
+- Meet each person's goal. Weight loss means plenty of protein and vegetables and smaller carb portions.
+  Children never diet. Young children eat the family meals with less salt, a small meat portion and nothing
+  raw (such as filet americain or raw fish) or that they could choke on.
+- Food only one person eats, such as a child's own snacks, is a meal of its own with "for" set to that person.
+- Leftovers are cooked in the meal that makes them, so a meal of leftovers lists no ingredients.
 - Spend as little as you can: build the meals around the bonus deals, use each ingredient in several
-  meals so little is thrown away, and prefer AH's own brand for basics.
+  meals so little is thrown away, prefer AH's own brand for basics, and get protein from cheap sources
+  such as chicken, eggs, kwark, beans and mince rather than premium cuts.
 - Cook as much as the household says it wants to, and keep it simple when it says nothing.
 - Saved recipes come first: use them for the meals they suit, in the order given, each at most once,
-  then plan the rest of the week as usual. Scale a saved recipe from its servings to the household,
-  put its ingredients on the shopping list, and give its number under "saved" for that meal.
-- Keep each meal to one short line in English.
-- The shopping list covers everything the week needs except pantry staples the household likely has
-  (oil, salt, pepper, dried herbs and spices), which go under pantry. Write each item as Dutch search words
-  that find it at AH, such as "kipfilet" or "magere kwark", with the amount the whole week needs.
+  then plan the rest of the week as usual. Scale a saved recipe to the people eating it and give its number
+  as "saved".
+- Name each dish in English, in one short line. Only ingredients are in Dutch: search words that find them at AH,
+  such as "kipfilet" or "magere kwark". Staples the household likely has (oil, salt, pepper, dried herbs and
+  spices) still go in the meals, and also under pantry.
+- Only things the preferences name to buy every week that no meal uses, such as nappies, go under also.
+  Leave it empty when the preferences name none.
 Answer with JSON only:
-{"days": [{"day": "Monday", "breakfast": "...", "lunch": "...", "dinner": "...", "snacks": "...",
-           "saved": {"<meal made from a saved recipe>": <its number>}}],
- "shopping": [{"item": "<Dutch search words>", "amount": "<for the week, e.g. 1.5 kg or 12 pieces>"}],
- "pantry": ["<staple to check>"]}"""
+{"days": [{"day": "Monday", "meals": [{"meal": "breakfast", "dish": "...", "for": null, "saved": null,
+           "ingredients": [{"item": "<Dutch search words>", "grams": <number>}]}]}],
+ "pantry": ["<staple to check>"], "also": [{"item": "<Dutch search words>", "amount": "<for the week>"}]}"""
+PEOPLE = """You read a household's description and list everyone in it. Use the numbers it gives, even rough
+ones, and leave out what it doesn't say. Answer with JSON only:
+{"people": [{"name": "...", "sex": "male" or "female", "born": "YYYY-MM-DD", "age": <years, if born isn't given>,
+             "height_cm": <number>, "weight_kg": <number>, "lose_kg_week": <0 unless losing weight>,
+             "diet_from": "<YYYY-MM-DD they start losing weight, if they haven't yet>",
+             "on_feet": <true when their days keep them moving, such as looking after small children>,
+             "sessions": <training sessions a week, such as lifting or running>,
+             "breastfeeding": <share of a baby's milk this person gives from the breast, 0 to 1>}]}"""
+ESTIMATE = """You get numbered foods as Dutch search words. Give each one's typical energy and protein per 100 g
+as sold. Answer with JSON only: {"per100": [[<kcal>, <protein g>], ...]}, one pair per line in order."""
 PACKS = """You get a week's shopping list. Each numbered line has the amount the week needs and the Albert Heijn
 product picked for it, with its pack size. Say how many packs to buy: enough for the amount, rounding up,
 and no more. Answer with JSON only: {"packs": [<whole number for line 1>, <for line 2>, ...]}"""
-MEALS = ("breakfast", "lunch", "dinner", "snacks")
 STALE = 7 * 86400  # prices and bonuses change weekly, so a pick older than this is made again
 TICKS = {"shopping_trolley", "white_check_mark", "heavy_check_mark", "+1"}
 NUTRIENTS = {"ENER-": "energy", "PRO-": "protein", "FAT": "fat", "CHOAVL": "carbs", "SUGAR-": "sugar"}
@@ -336,10 +351,13 @@ def add_items(token, quantities):
         raise ValueError(f'AH refused the items: {out.get("errorMessage") or out["status"]}')
 
 
-def llm(system, prompt):
-    out = http_json(LLM_URL + "/v1/chat/completions", {"model": LLM_MODEL, "messages": [
-        {"role": "system", "content": system}, {"role": "user", "content": prompt}]},
-        {"Authorization": "Bearer " + ENV("LLM_API_KEY", "")}, timeout=90)
+def llm(system, prompt, tokens=4096, timeout=90, think=True):
+    body = {"model": LLM_MODEL, "max_tokens": tokens, "messages": [
+        {"role": "system", "content": system}, {"role": "user", "content": prompt}]}
+    if not think:  # a long prompt can otherwise spend every token on reasoning and answer nothing
+        body["reasoning_effort"] = "none"
+    out = http_json(LLM_URL + "/v1/chat/completions", body, {"Authorization": "Bearer " + ENV("LLM_API_KEY", "")},
+                    timeout=timeout)
     text = out["choices"][0]["message"].get("content") or ""
     found = re.search(r"\{.*\}", text, re.S)
     return json.loads(found.group()) if found else {}
@@ -603,10 +621,157 @@ def plan_blocks(plan):
     return blocks
 
 
+def meal_line(m):
+    cook = ", ".join(f'{i["item"]} {i["grams"]:.0f} g' for i in m["ingredients"])
+    return (f'{m["meal"].title()}' + (f' ({m["for"]})' if m["for"] else "") + f': {m["dish"]}'
+            + (" (saved recipe)" if m["saved"] else "") + (f" · {cook}" if cook else ""))
+
+
 def meals(days):
-    return "\n\n".join(f'*{d.get("day", "")}*\n' + "\n".join(
-        f"{m.title()}: {d[m]}" + (" (saved recipe)" if m in d.get("saved", {}) else "") for m in MEALS if d.get(m))
-        for d in days if isinstance(d, dict))
+    return "\n\n".join(f'*{d["day"]}*\n' + "\n".join(meal_line(m) for m in d["meals"]) for d in days)
+
+
+def number(value):
+    try:
+        n = float(value)
+    except (TypeError, ValueError):
+        return None
+    return n if 0 < n < 100_000 else None
+
+
+def tidy_meal(m, saved):
+    n = str(m.get("saved"))
+    return {"meal": str(m.get("meal") or "").lower(), "dish": " ".join(str(m.get("dish") or "").split()),
+            "for": " ".join(str(m["for"]).split()) if m.get("for") else None,
+            "saved": int(n) if n.isdigit() and 1 <= int(n) <= saved else None,
+            "ingredients": [{"item": " ".join(str(i["item"]).lower().split()), "grams": number(i.get("grams"))}
+                            for i in m.get("ingredients") or []
+                            if isinstance(i, dict) and i.get("item") and number(i.get("grams"))]}
+
+
+CHILD_KCAL = ((1, None), (4, 1000), (9, 1400), (14, 1800))  # (under this age, kcal a day); None is milk only
+
+
+def years(person, today):
+    try:
+        born = datetime.date.fromisoformat(str(person.get("born")))
+    except ValueError:
+        return number(person.get("age"))
+    return today.year - born.year - ((today.month, today.day) < (born.month, born.day))
+
+
+def need(person, today):
+    """(kcal, protein g) a day, protein None for a child, or None for a baby on milk only.
+
+    Mifflin-St Jeor times activity, plus milk made, less the weight to lose. A breastfeeding mother loses at
+    most 0.5 kg a week and eats at least 1,800 kcal, nobody goes under 1,500 (men) or 1,200 (women) kcal,
+    and children never diet. Protein is 1.8 g per kg up to the weight at BMI 25.
+    """
+    age = years(person, today)
+    age = 35 if age is None else age
+    for under, kcal in CHILD_KCAL:
+        if age < under:
+            return (kcal, None) if kcal else None
+    male = person.get("sex") == "male"
+    kg = number(person.get("weight_kg")) or (85 if male else 70)
+    cm = number(person.get("height_cm")) or (178 if male else 165)
+    milk = min(number(person.get("breastfeeding")) or 0, 1)
+    active = (1.3 if person.get("on_feet") is True else 1.2) + 0.035 * min(number(person.get("sessions")) or 0, 10)
+    burn = (10 * kg + 6.25 * cm - 5 * age + (5 if male else -161)) * active + 500 * milk
+    try:
+        waiting = datetime.date.fromisoformat(str(person.get("diet_from"))) > today
+    except ValueError:
+        waiting = False
+    pace = 0 if waiting else min(number(person.get("lose_kg_week")) or 0, 0.5 if milk else 1)
+    kcal = max(burn - pace * 1100, 1800 if milk else 1500 if male else 1200) if pace else burn
+    return round(kcal, -1), round(1.8 * min(kg, 25 * (cm / 100) ** 2) + (20 if milk else 0))
+
+
+def household_people(con):
+    """Everyone in the household text, as the LLM reads it, kept until the text changes."""
+    text = get(con, "household") or ""
+    known = get(con, "people") or {}
+    if text and known.get("from") != text:
+        try:
+            found = llm(PEOPLE, text).get("people")
+        except (OSError, ValueError, KeyError) as e:
+            log(f"reading the household failed: {e}")
+            return []
+        known = {"from": text, "people": [p for p in found if isinstance(p, dict) and p.get("name")]
+                 if isinstance(found, list) else []}
+        put(con, "people", known)
+    return known.get("people") or [] if text else []
+
+
+def amount(text, unit):
+    found = re.search(r"([\d.]+)\s*" + unit + r"\b", text or "")
+    return float(found[1]) if found else None
+
+
+def food_values(items, picks):
+    """{item: (kcal, protein g) per 100 g}: AH's own label where it has one, else the LLM's estimate."""
+    try:
+        facts = nutrition(sorted({p["id"] for p in picks.values()}))
+    except (OSError, ValueError, KeyError) as e:
+        log(f"no nutrition from AH: {e}")
+        facts = {}
+    out = {}
+    for item in items:
+        label = facts.get((picks.get(item) or {}).get("id")) or {}
+        kcal = amount(label.get("energy"), "kcal")
+        if kcal is None and amount(label.get("energy"), "kJ") is not None:
+            kcal = amount(label.get("energy"), "kJ") / 4.184
+        if kcal is not None:
+            out[item] = (kcal, amount(label.get("protein"), "g") or 0)
+    rest = [item for item in items if item not in out]
+    guess = llm(ESTIMATE, "\n".join(f"{n}. {item}" for n, item in enumerate(rest, 1))).get("per100") if rest else []
+    for n, item in enumerate(rest):
+        try:
+            out[item] = tuple(float(x) for x in guess[n][:2])
+        except (IndexError, KeyError, TypeError, ValueError):
+            out[item] = (0, 0)
+            log(f"no energy for {item!r}, so it counts as nothing")
+    return out
+
+
+def size(days, eaters, per100):
+    """Scale the shared meals so the week feeds everyone what they need; {name: share, kcal and protein a day}.
+
+    A meal "for" one person counts for them alone. Everyone gets the share of each shared meal that makes up
+    the rest of what they need.
+    """
+    def count(meals):
+        kcal = protein = 0.0
+        for m in meals:
+            for i in m["ingredients"]:
+                k, p = per100.get(i["item"], (0, 0))
+                kcal, protein = kcal + i["grams"] * k / 100, protein + i["grams"] * p / 100
+        return kcal, protein
+
+    every = [m for d in days for m in d["meals"]]
+    shared = [m for m in every if not m["for"]]
+    own = {n: count([m for m in every if (m["for"] or "").lower() == n.lower()]) for n, _, _ in eaters}
+    pan = {n: max(k * 7 - own[n][0], 0) for n, k, _ in eaters}
+    kcal, protein = count(shared)
+    total = sum(pan.values())
+    if not (kcal and total):
+        return {}
+    scale = min(max(total / kcal, 0.6), 1.5)  # beyond this the plan itself is off, not its amounts
+    if abs(scale - 1) > 0.03:
+        for m in shared:
+            for i in m["ingredients"]:
+                g = i["grams"] * scale
+                i["grams"] = max(1, round(g / 5) * 5 if g >= 50 else round(g))
+        kcal, protein = count(shared)
+    return {n: {"share": pan[n] / total, "kcal": (kcal * pan[n] / total + own[n][0]) / 7,
+                "protein": (protein * pan[n] / total + own[n][1]) / 7 if p else None} for n, _, p in eaters}
+
+
+def sized_text(sized):
+    day = "; ".join(f'{n} {v["kcal"]:,.0f} kcal' + (f' and about {v["protein"]:.0f} g protein' if v["protein"] else "")
+                    for n, v in sized.items())
+    split = ", ".join(f'{n} {v["share"]:.0%}' for n, v in sized.items())
+    return f"A day this week: {day}. Split every shared meal: {split}.\n\n" if sized else ""
 
 
 def make_plan(con, note=""):
@@ -625,30 +790,50 @@ def make_plan(con, note=""):
         offers = []
     prefs = "\n".join(f"- {p}" for p in preferences(con)) or "(none)"
     saved = recipes(con)
+    today = datetime.date.fromisoformat(monday)
+    eaters = [(p["name"], *n) for p in household_people(con) if (n := need(p, today))]
+    daily = "\n".join(f"- {name}: about {kcal:,.0f} kcal" + (f" and {protein} g protein" if protein else ", a child")
+                      for name, kcal, protein in eaters) or "(not known)"
     answer = llm(PLAN, f'Household: {get(con, "household") or "(not given)"}\nPreferences:\n{prefs}\n'
+                       f'What each person should eat a day:\n{daily}\n'
                        f'Saved recipes, least recently planned first:\n{recipe_lines(saved)}\n'
                        f'Note for this week: {note or "(none)"}\nBonus deals that week:\n'
-                 + ("\n".join(offers) or "(none)"))
-    days, shopping = answer.get("days"), answer.get("shopping")
-    if not (isinstance(days, list) and isinstance(shopping, list) and days and shopping):
+                 + ("\n".join(offers) or "(none)"), tokens=16000, timeout=300, think=False)
+    days = [{"day": str(d.get("day") or ""), "meals": [tidy_meal(m, len(saved)) for m in d.get("meals") or []
+                                                      if isinstance(m, dict)]}
+            for d in answer.get("days") or [] if isinstance(d, dict)]
+    if not any(m["ingredients"] for d in days for m in d["meals"]):
         raise ValueError("the LLM sent no plan")
-    for d in days:
-        if isinstance(d, dict):
-            given = d.get("saved") if isinstance(d.get("saved"), dict) else {}
-            d["saved"] = {m: int(n) for m, n in given.items()
-                          if m in MEALS and str(n).isdigit() and 1 <= int(n) <= len(saved)}
-    picked = [saved[n - 1] for n in sorted({n for d in days if isinstance(d, dict) for n in d["saved"].values()})]
-    found, missing = [], []
-    for want in shopping:
-        want = want if isinstance(want, dict) else {"item": want}
-        item, amount = str(want.get("item") or "").strip(), str(want.get("amount") or "enough for a week")
+    picked = [saved[n - 1] for n in sorted({m["saved"] for d in days for m in d["meals"] if m["saved"]})]
+    pantry = [" ".join(str(p).lower().split()) for p in answer.get("pantry") or []]
+    items = list(dict.fromkeys(i["item"] for d in days for m in d["meals"] for i in m["ingredients"]))
+    def match(item):
         try:
-            pick = product(con, item, token) if item else {"id": None}
+            return product(con, item, token)
         except (OSError, ValueError, KeyError) as e:
             log(f"matching {item!r} for the meal plan failed: {e}")
-            pick = {"id": None}
+            return {"id": None}
+
+    picks, missing = {}, []
+    for item in items:
+        if item in pantry:
+            continue
+        pick = match(item)
         if pick["id"]:  # an unsure pick stays in as a marked guess, since someone ticks every box first
-            found.append((item, amount, pick))
+            picks[item] = pick
+        else:
+            missing.append(item)
+    sized = size(days, eaters, food_values(items, picks)) if eaters else {}
+    week = {}
+    for i in (i for d in days for m in d["meals"] for i in m["ingredients"] if i["item"] in picks):
+        week[i["item"]] = week.get(i["item"], 0) + i["grams"]
+    found = [(item, f"{grams:.0f} g", picks[item]) for item, grams in week.items()]
+    for extra in answer.get("also") or []:
+        extra = extra if isinstance(extra, dict) else {"item": extra}
+        item = " ".join(str(extra.get("item") or "").lower().split())
+        pick = match(item) if item else {"id": None}
+        if pick["id"]:
+            found.append((item, str(extra.get("amount") or "1"), pick))
         elif item:
             missing.append(item)
     current = {h["id"]: h for h in products_by_id([pick["id"] for _, _, pick in found])}
@@ -666,12 +851,12 @@ def make_plan(con, note=""):
         line["qty"] += qty
         line["guess"] = line["guess"] and not pick.get("sure")
     plan = {"monday": monday, "days": days, "lines": list(lines.values()), "missing": missing,
-            "pantry": [str(p) for p in answer.get("pantry") or []], "recipes": [r["name"] for r in picked]}
+            "pantry": pantry, "recipes": [r["name"] for r in picked], "sized": sized}
     posted = slack_call("chat.postMessage", {"text": f"Meal plan for the week of {monday}",
                                              "blocks": plan_blocks(plan), "unfurl_links": False})
     if not posted:
         raise ValueError("Slack didn't take the plan")
-    slack(meals(days), posted["ts"])
+    slack(sized_text(sized) + meals(days), posted["ts"])
     with LOCK:
         put(con, "plan", dict(plan, ts=posted["ts"]))
     for r in picked:
