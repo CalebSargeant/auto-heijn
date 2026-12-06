@@ -667,6 +667,17 @@ class WebApp(unittest.TestCase):
                                                                                     4430)))))
         self.assertEqual(server.sql(self.con, "select value from health where kind = 'steps_day'").fetchone(),
                          (5989,))  # the 7 full days before the weigh-in; a day sent twice keeps its larger count
+        # Each device's hours, the Watch's list then the iPhone's: an hour both counted keeps the larger count, and
+        # hours only one device counted (Watch alone, phone alone) both add to the day.
+        days = [at.date() - datetime.timedelta(days=d) for d in (3, 2, 1)]
+        watch = [(f"{d}T08:00:00+01:00", "1.000") for d in days] + [(f"{d}T09:00:00+01:00", "500") for d in days]
+        phone = [(f"{d}T08:00:00+01:00", "800") for d in days] + [(f"{d}T10:00:00+01:00", "700") for d in days]
+        hourly = {**body, "steps_hourly": "\n".join(n for _, n in watch + phone),
+                  "steps_hours": "\n".join(h for h, _ in watch + phone)}
+        code, answer, _ = self.call("POST", "/api/health/weigh-in", hourly, origin="", Authorization=f"Bearer {token}")
+        self.assertEqual((code, answer["steps_days"]), (200, {d.isoformat(): 2200 for d in days}))
+        self.assertEqual(server.sql(self.con, "select value from health where kind = 'steps_day'").fetchone(),
+                         (2200,))
         code, answer, _ = self.call("POST", "/api/health/weigh-in", {**body, "kg": "106\n9"}, origin="",
                                     Authorization=f"Bearer {token}")
         self.assertEqual((code, answer["error"]), (400, "weight isn't a number: got '106\\n9'"))
