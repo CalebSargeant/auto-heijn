@@ -1,7 +1,7 @@
 {
   "id": "/",
-  "name": "auto-heijn recipes",
-  "short_name": "Recipes",
+  "name": "Health",
+  "short_name": "Health",
   "lang": "en",
   "start_url": "/",
   "scope": "/",
