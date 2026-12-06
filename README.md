@@ -142,9 +142,9 @@ dinner and snacks for each day, built around next week's AH bonus deals, which A
 - **Make a new plan** replaces it, and so does `plan`. Before Friday, `plan` plans the current week.
   Prices are today's, so the total is an estimate.
 
-## Health web app
+## Hearth web app
 
-`web/` is the Health web app: the weekly meal plan, weigh-ins, and the household's recipes for the plan to build on: a name, servings, ingredients with
+`web/` is Hearth, the web app: the weekly meal plan, weigh-ins, and the household's recipes for the plan to build on: a name, servings, ingredients with
 amounts, and steps or a link. It installs on an iPhone from Safari with Share, Add to Home Screen.
 Its Meal plan tab shows the planned week: each day's meals with each person's amounts, the recipes,
 notes and the shopping list, and next week's once that is planned.

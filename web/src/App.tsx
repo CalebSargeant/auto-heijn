@@ -66,7 +66,7 @@ function SignIn({ error, onSignedIn }: { error: string; onSignedIn: (email: stri
 
   return (
     <main className="page narrow">
-      <h1>Health</h1>
+      <h1>Hearth</h1>
       <p>The family's weekly meal plan, recipes and weigh-ins.</p>
       <button className="primary" type="button" disabled={busy} onClick={go}>
         Sign in with passkey
