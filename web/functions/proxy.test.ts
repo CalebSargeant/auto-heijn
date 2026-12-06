@@ -35,7 +35,7 @@ describe("API proxy", () => {
 
   it("refuses any other hostname and any route the web app doesn't use", async () => {
     const upstream = stubUpstream();
-    for (const [path, host] of [["/api/recipes", "hearth.pages.dev"], ["/api/sync", "app.test"],
+    for (const [path, host] of [["/api/recipes", "gezond.pages.dev"], ["/api/sync", "app.test"],
                                 ["/api/recipesx", "app.test"], ["/api/healthz", "app.test"],
                                 ["/api/planx", "app.test"], ["/api/plan/1", "app.test"]] as const) {
       expect((await onRequest({ request: request(path, {}, host), env })).status).toBe(404);
@@ -105,7 +105,7 @@ describe("API proxy", () => {
     expect(headers.get("authorization")).toBe("Bearer t0k");
     expect(headers.get("x-client-ip")).toBe("198.51.100.9");
     expect(await new Response(upstream.mock.calls[0]![1]?.body).text()).toBe('{"kg": 80}');
-    for (const host of ["hearth.pages.dev", "abc123.hearth.pages.dev"]) {
+    for (const host of ["gezond.pages.dev", "abc123.gezond.pages.dev"]) {
       expect((await weighInRoute({ request: weighIn(host), env })).status).toBe(404);
     }
     for (const path of ["/api/health/weigh-in", "/api/recipes", "/api/plan"]) {

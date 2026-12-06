@@ -1,4 +1,4 @@
-# Hearth
+# Gezond
 
 Fills your Albert Heijn basket from an Apple Reminders shopping list, and keeps the household's meal plan, recipes
 and weigh-ins in a web app. You check out yourself. The bridge's Keychain entry and config folder keep the name auto-heijn.
@@ -27,7 +27,7 @@ Not affiliated with Albert Heijn. AH doesn't document its app API and may change
 ## Server
 
 ```sh
-docker run -p 8080:8080 -e BRIDGE_TOKEN=... -e DATABASE_URL=... ghcr.io/calebsargeant/hearth:<version>
+docker run -p 8080:8080 -e BRIDGE_TOKEN=... -e DATABASE_URL=... ghcr.io/calebsargeant/gezond:<version>
 ```
 
 | Variable | |
@@ -57,7 +57,7 @@ page within a minute. When AH stops accepting the saved login, Slack asks you to
 ## Bridge
 
 ```sh
-brew install magmamoose/tap/hearth
+brew install magmamoose/tap/gezond
 security add-generic-password -U -s auto-heijn -a bridge-token -w   # paste BRIDGE_TOKEN
 ```
 
@@ -68,7 +68,7 @@ security add-generic-password -U -s auto-heijn -a bridge-token -w   # paste BRID
 ```
 
 ```sh
-brew services start hearth
+brew services start gezond
 ```
 
 The first run makes macOS ask whether `remindctl` may use Reminders: click Allow. The grant belongs to
@@ -143,9 +143,9 @@ dinner and snacks for each day, built around next week's AH bonus deals, which A
 - **Make a new plan** replaces it, and so does `plan`. Before Friday, `plan` plans the current week.
   Prices are today's, so the total is an estimate.
 
-## Hearth web app
+## Gezond web app
 
-`web/` is Hearth, the web app: the weekly meal plan, weigh-ins, and the household's recipes for the plan to build on: a name, servings, ingredients with
+`web/` is Gezond, the web app: the weekly meal plan, weigh-ins, and the household's recipes for the plan to build on: a name, servings, ingredients with
 amounts, and steps or a link. It installs on an iPhone from Safari with Share, Add to Home Screen.
 Its Meal plan tab shows the planned week: each day's meals with each person's amounts, the recipes,
 notes and the shopping list, and next week's once that is planned.
@@ -166,7 +166,7 @@ notes and the shopping list, and next week's once that is planned.
 
 To set it up:
 
-1. Create the Pages project, `npx wrangler pages project create hearth --production-branch main`,
+1. Create the Pages project, `npx wrangler pages project create gezond --production-branch main`,
    and give it a custom domain.
 2. In the project's production environment, set `APP_HOST` (the custom domain), `API_ORIGIN` (the
    tunnel's hostname, with `https://`), and `ACCESS_CLIENT_ID` and `ACCESS_CLIENT_SECRET` (the service
@@ -214,8 +214,8 @@ their steps a day, height and waist. A bad extra is dropped without losing the w
 ## Run by hand
 
 ```sh
-hearth --dry-run                              # what the server would add, changes nothing
-tail -f "$(brew --prefix)/var/log/hearth.log"
+gezond --dry-run                              # what the server would add, changes nothing
+tail -f "$(brew --prefix)/var/log/gezond.log"
 python3 -m unittest                           # tests, from a checkout
 ```
 
