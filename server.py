@@ -1219,7 +1219,8 @@ def weigh_in(headers, body):
                       "waist_cm": extra(data.get("waist"), data.get("waist_unit"), 40, 200, {"m": 100, "in": 2.54})}
             if extras["steps_day"] is not None:
                 extras["steps_day"] = round(extras["steps_day"] / 7)
-            daily, days = daily_steps(data.get("steps_daily"), data.get("steps_dates"), when.date())
+            daily, days = daily_steps(data.get("steps_hourly", data.get("steps_daily")),
+                                      data.get("steps_hours", data.get("steps_dates")), when.date())
             if daily is not None:
                 extras["steps_day"] = daily
             for kind, value in extras.items():
@@ -1235,24 +1236,35 @@ def weigh_in(headers, body):
     return 200, {"saved": True, "kg": round(kg, 2), "steps_days": days, "got": received(data)}, []
 
 
-def daily_steps(values, dates, before):
-    """(steps a day, {day: steps}) over the 7 days before `before`, from a Shortcut's steps search grouped by day.
+def daily_steps(values, starts, before):
+    """(steps a day, {day: steps}) over the 7 days before `before`, from Shortcut steps searches grouped by hour or day.
 
-    Shortcuts writes a list into a text field one item per line. A day that comes twice, once per device, keeps the
-    larger count, and days missing at the window's edges are left out rather than counted as zero."""
+    Shortcuts writes a list into a text field one item per line, and its grouped totals add up every device that
+    counted. So each device is searched on its own and its list sent after the other's: a period (an hour, or a
+    day for dates without a time) that comes twice keeps the larger count, like the Health app picking one device
+    where both counted. Days missing at the window's edges are left out rather than counted as zero."""
     def lines(v):
         return v if isinstance(v, list) else [s for s in str(v or "").splitlines() if s.strip()]
-    values, dates = lines(values), lines(dates)
-    if not values or len(values) != len(dates):
+    values, starts = lines(values), lines(starts)
+    if not values or len(values) != len(starts):
         return None, {}
-    days = {}
+    periods = {}
     try:
-        for value, date in zip(values, dates):
-            day, n = datetime.date.fromisoformat(str(date).strip()[:10]), number(value, whole=True)
+        for value, start in zip(values, starts):
+            start, n = str(start).strip(), number(value, whole=True)
+            if "T" in start:
+                when = datetime.datetime.fromisoformat(start)
+                day, period = when.date(), (when.date(), when.hour)
+            else:
+                day = datetime.date.fromisoformat(start[:10])
+                period = (day, None)
             if before - datetime.timedelta(days=7) <= day < before and 0 <= n <= 100_000:
-                days[day.isoformat()] = max(days.get(day.isoformat(), 0), n)
+                periods[period] = max(periods.get(period, 0), n)
     except (TypeError, ValueError):
         return None, {}
+    days = {}
+    for (day, _), n in periods.items():
+        days[day.isoformat()] = days.get(day.isoformat(), 0) + n
     return (round(sum(days.values()) / len(days)) if len(days) >= 3 else None), days
 
 

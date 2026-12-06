@@ -189,15 +189,18 @@ weighing.
    - **Get Details of Health Sample**: Value. Add two more for Unit and Start Date.
    - **Format Date** on the Start Date: ISO 8601, with time.
    - Optionally **Find Health Samples** where Type is Body Fat Percentage, latest one, and get its Value.
-   - **Find Health Samples** where Type is Steps and Start Date is in the last 8 days, grouped by Day. Get its
-     Value and its Start Date, and **Format Date** the Start Date as ISO 8601 without time. The server averages
-     the 7 full days before the weigh-in. A day that comes twice keeps the larger count, so a Watch and an iPhone
-     never add up. (`steps_7d`, one 7-day sum, or `steps_watch_7d` and `steps_phone_7d`, one per device, also
-     work.) Also the latest Height (Value and Unit) and, if you log it, Waist Circumference.
+   - Steps, once per device: **Find Health Samples** where Type is Steps, Source is the device, and Start Date
+     is in the last 8 days, grouped by Hour. Get each search's Value and Start Date, and **Format Date** the
+     Start Date as ISO 8601 with time. Shortcuts' grouped totals add up every device that counted, which the
+     Health app doesn't, so the server keeps the larger count for an hour both devices counted and adds up the
+     rest. It averages the 7 full days before the weigh-in. (Lists grouped by Day, `steps_7d`, or
+     `steps_watch_7d` and `steps_phone_7d` also work, less exactly.) Also the latest Height (Value and Unit) and,
+     if you log it, Waist Circumference.
    - **Get Contents of URL**: `https://<weigh-in host>/weigh-in` (or `https://<web app host>/api/health/weigh-in`),
      method POST, header `Authorization: Bearer <your token>`,
      request body JSON with `kg` (the Value), `unit` (the Unit),
-     `at` (the formatted date), `steps_daily` and `steps_dates` (the daily Values and formatted Start Dates),
+     `at` (the formatted date), `steps_hourly` (the Watch's Values, a new line, then the iPhone's) and
+     `steps_hours` (their formatted Start Dates in the same order),
      `height` and `height_unit`, and, if you added them, `fat`, `waist` and `waist_unit`. The answer lists the
      days and steps it used, to compare with the Health app.
 3. Run it once by hand and allow Health access and the connection.
