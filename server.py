@@ -1208,7 +1208,12 @@ def weigh_in(headers, body):
                      " kg = excluded.kg, fat = excluded.fat, ts = excluded.ts",
                 (row[0], at, round(kg, 2), fat, "apple health", time.time()))
             # Optional extras: the past 7 days' steps, height and waist. A bad one is dropped, never the weight.
-            extras = {"steps_day": extra(data.get("steps_7d"), None, 0, 700_000, {}, whole=True),
+            # A Watch and an iPhone both count the same walks, and adding them counts those twice: take the larger.
+            # shortcut: a week split between the devices is undercounted, by the smaller one's own steps.
+            devices = [extra(data.get(k), None, 0, 700_000, {}, whole=True) for k in ("steps_watch_7d", "steps_phone_7d")]
+            week = max((n for n in devices if n is not None), default=None)
+            extras = {"steps_day": week if week is not None else extra(data.get("steps_7d"), None, 0, 700_000, {},
+                                                                       whole=True),
                       "height_cm": extra(data.get("height"), data.get("height_unit"), 100, 230,
                                          {"m": 100, "in": 2.54, "ft": 30.48}),
                       "waist_cm": extra(data.get("waist"), data.get("waist_unit"), 40, 200, {"m": 100, "in": 2.54})}

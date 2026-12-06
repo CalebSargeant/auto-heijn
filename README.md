@@ -190,7 +190,10 @@ weighing.
    - **Format Date** on the Start Date: ISO 8601, with time.
    - Optionally **Find Health Samples** where Type is Body Fat Percentage, latest one, and get its Value.
    - **Find Health Samples** where Type is Steps and Start Date is in the last 7 days, then **Calculate
-     Statistics**: Sum. Also the latest Height (Value and Unit) and, if you log it, Waist Circumference.
+     Statistics**: Sum. With an Apple Watch as well, make one search per device (Source is the Watch, Source is
+     the iPhone) and send both sums, as `steps_watch_7d` and `steps_phone_7d`. Adding the two would count shared
+     walks twice, so the server takes the larger. Also the latest Height (Value and Unit) and, if you log it,
+     Waist Circumference.
    - **Get Contents of URL**: `https://<weigh-in host>/weigh-in` (or `https://<web app host>/api/health/weigh-in`),
      method POST, header `Authorization: Bearer <your token>`,
      request body JSON with `kg` (the Value), `unit` (the Unit),

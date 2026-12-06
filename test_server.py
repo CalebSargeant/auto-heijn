@@ -654,6 +654,11 @@ class WebApp(unittest.TestCase):
         self.assertEqual(server.sql(self.con, "select kg, fat from weights").fetchall(), [(80.5, 25.0)])
         self.assertEqual(dict(server.sql(self.con, "select kind, value from health").fetchall()),
                          {"steps_day": 7478, "height_cm": 176.0})
+        devices = {**body, "steps_watch_7d": "35.012", "steps_phone_7d": "41.926", "steps_7d": "78.681"}
+        self.assertEqual(self.call("POST", "/api/health/weigh-in", devices, origin="",
+                                   Authorization=f"Bearer {token}")[0], 200)
+        self.assertEqual(server.sql(self.con, "select value from health where kind = 'steps_day'").fetchone(),
+                         (5989,))  # the larger device's week, never both added up
         code, answer, _ = self.call("POST", "/api/health/weigh-in", {**body, "kg": "106\n9"}, origin="",
                                     Authorization=f"Bearer {token}")
         self.assertEqual((code, answer["error"]), (400, "weight isn't a number: got '106\\n9'"))
