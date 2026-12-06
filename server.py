@@ -1219,6 +1219,9 @@ def weigh_in(headers, body):
                       "waist_cm": extra(data.get("waist"), data.get("waist_unit"), 40, 200, {"m": 100, "in": 2.54})}
             if extras["steps_day"] is not None:
                 extras["steps_day"] = round(extras["steps_day"] / 7)
+            daily, days = daily_steps(data.get("steps_daily"), data.get("steps_dates"), when.date())
+            if daily is not None:
+                extras["steps_day"] = daily
             for kind, value in extras.items():
                 if value is not None:
                     sql(con, "insert into health values (%s, %s, %s, %s) on conflict (person, at, kind) do update set"
@@ -1229,7 +1232,28 @@ def weigh_in(headers, body):
         if isinstance(data, dict):
             answer["got"] = received(data)
         return 400, answer, []
-    return 200, {"saved": True, "kg": round(kg, 2), "got": received(data)}, []
+    return 200, {"saved": True, "kg": round(kg, 2), "steps_days": days, "got": received(data)}, []
+
+
+def daily_steps(values, dates, before):
+    """(steps a day, {day: steps}) over the 7 days before `before`, from a Shortcut's steps search grouped by day.
+
+    Shortcuts writes a list into a text field one item per line. A day that comes twice, once per device, keeps the
+    larger count, and days missing at the window's edges are left out rather than counted as zero."""
+    def lines(v):
+        return v if isinstance(v, list) else [s for s in str(v or "").splitlines() if s.strip()]
+    values, dates = lines(values), lines(dates)
+    if not values or len(values) != len(dates):
+        return None, {}
+    days = {}
+    try:
+        for value, date in zip(values, dates):
+            day, n = datetime.date.fromisoformat(str(date).strip()[:10]), number(value, whole=True)
+            if before - datetime.timedelta(days=7) <= day < before and 0 <= n <= 100_000:
+                days[day.isoformat()] = max(days.get(day.isoformat(), 0), n)
+    except (TypeError, ValueError):
+        return None, {}
+    return (round(sum(days.values()) / len(days)) if len(days) >= 3 else None), days
 
 
 def received(data):
